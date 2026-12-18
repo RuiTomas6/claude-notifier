@@ -53,6 +53,7 @@ namespace ClaudeNotifier
         public string Logo { get; set; }            // island (own mark) | spark
         public bool AgentClaude { get; set; }       // integrate with Claude Code
         public bool AgentAntigravity { get; set; }  // integrate with Google Antigravity
+        public bool AgentCodex { get; set; }        // integrate with OpenAI Codex
         public bool AntigravityApproveCommands { get; set; }  // every Antigravity terminal command waits for Allow/Deny on the card
         public bool ShowSettingsOnStart { get; set; }
         public bool AutoSend { get; set; }          // reply buttons send (Enter) when the right conversation is open
@@ -67,7 +68,7 @@ namespace ClaudeNotifier
             StartWithWindows = true; Pinned = false; TrayIcon = true;
             Glass = true; GlassTint = 66; HideFromCapture = true; SoundVolume = 18; ShowIsland = true;
             QuietFullscreen = true; Language = "auto"; AutoSend = true; Logo = "island";
-            AgentClaude = true; AgentAntigravity = false; AntigravityApproveCommands = false; ShowSettingsOnStart = false;
+            AgentClaude = true; AgentAntigravity = false; AgentCodex = false; AntigravityApproveCommands = false; ShowSettingsOnStart = false;
         }
 
         public static readonly string Dir = Path.Combine(Path.Combine(
@@ -428,6 +429,32 @@ namespace ClaudeNotifier
         }
     }
 
+    // ================================================================ agents
+    static class Agents
+    {
+        public static string Name(string a) { return a == "antigravity" ? "Antigravity" : a == "codex" ? "Codex" : "Claude"; }
+        public static string Process(string a) { return a == "antigravity" ? "Antigravity" : a == "codex" ? "Codex" : "claude"; }
+    }
+
+    static class Codex
+    {
+        public static bool Installed()
+        {
+            if (Directory.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Programs\Codex"))) return true;
+            foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';'))
+            {
+                try
+                {
+                    if (dir.Trim().Length == 0) continue;
+                    foreach (var n in new[] { "codex.cmd", "codex.exe" })
+                        if (File.Exists(Path.Combine(dir.Trim(), n))) return true;
+                }
+                catch { }
+            }
+            return false;
+        }
+    }
+
     // ================================================================ Antigravity
     static class Antigravity
     {
@@ -694,6 +721,15 @@ namespace ClaudeNotifier
                 if (mapped == null) return "{}";
                 evt = mapped;
             }
+            else if (evt.StartsWith("cx-"))
+            {
+                // Codex hooks use the same payload names as Claude Code's
+                if (!ui.Cfg.AgentCodex) return "{}";
+                evt = evt.Substring(3);
+                d["agent"] = "codex";
+                string csid = U.Str(d, "session_id");
+                d["session_id"] = "cx:" + csid;
+            }
             else if (!ui.Cfg.AgentClaude) return "{}";
 
             string sid = U.Str(d, "session_id");
@@ -711,6 +747,7 @@ namespace ClaudeNotifier
                     if (d.ContainsKey("cancelled")) Transcript.FillFromText(parsed, L.T("Cancelado.", "Cancelled."));
                     else Antigravity.Fill(parsed, U.Str(d, "transcript_path"));
                 }
+                else if (U.Str(d, "agent") == "codex") Transcript.FillFromText(parsed, U.Str(d, "last_assistant_message"));
                 else Transcript.Fill(parsed, U.Str(d, "transcript_path"), U.Str(d, "last_assistant_message"));
             }
             ui.Post(delegate { ui.OnEvent(evt, d, parsed); });
@@ -724,7 +761,7 @@ namespace ClaudeNotifier
             var ti = U.Obj(d, "tool_input");
             var req = new PermReq();
             req.SessionId = U.Str(d, "session_id");
-            req.Agent = ag ? "antigravity" : "claude";
+            req.Agent = ag ? "antigravity" : (U.Str(d, "agent").Length > 0 ? U.Str(d, "agent") : "claude");
             req.Tool = ag && tool == "run_command" ? L.T("o terminal", "the terminal") : tool;
             req.Description = U.Str(ti, "description");
             req.Summary = Summarize(tool, ti);
@@ -846,6 +883,13 @@ namespace ClaudeNotifier
         public static string Describe(string tool, Dictionary<string, object> ti)
         {
             Func<string, string> a = k => ti == null ? "" : U.Str(ti, k);
+            if (tool == "apply_patch")
+            {
+                var m = Regex.Match(a("command") + a("input"), @"\*\*\* (Add|Update|Delete) File: *([^\r\n]+)");
+                if (m.Success)
+                    return (m.Groups[1].Value == "Add" ? L.T("A escrever ", "Writing ") : m.Groups[1].Value == "Delete" ? L.T("A apagar ", "Deleting ") : L.T("A editar ", "Editing ")) + FileName(m.Groups[2].Value.Trim());
+                return L.T("A editar ficheiros", "Editing files");
+            }
             switch (tool)
             {
                 case "Bash":
@@ -961,7 +1005,8 @@ namespace ClaudeNotifier
         static readonly Color Orange = Color.FromArgb(217, 119, 87);
         static readonly Color AgAccent = Color.FromArgb(124, 131, 255);
         string curAgent = "claude";
-        Color Accent { get { return curAgent == "antigravity" ? AgAccent : Orange; } }
+        static readonly Color CxAccent = Color.FromArgb(52, 190, 160);
+        Color Accent { get { return curAgent == "antigravity" ? AgAccent : curAgent == "codex" ? CxAccent : Orange; } }
         static readonly Color Amber = Color.FromArgb(236, 172, 62);
         static readonly Color Blue = Color.FromArgb(96, 146, 255);
         static readonly Color Green = Color.FromArgb(82, 196, 120);
@@ -1463,7 +1508,7 @@ namespace ClaudeNotifier
                     v.Title = L.T("Precisa de ti", "Needs you");
                     v.Body = f.Message; v.Ask = f.Ask;
                     foreach (var a in f.Actions) v.Buttons.Add(new Btn { Label = a, Action = "reply:" + a, Primary = v.Buttons.Count == 0 });
-                    v.Buttons.Add(new Btn { Label = f.Agent == "antigravity" ? L.T("Abrir Antigravity", "Open Antigravity") : L.T("Abrir Claude", "Open Claude"), Action = "open", Primary = v.Buttons.Count == 0 });
+                    v.Buttons.Add(new Btn { Label = L.T("Abrir ", "Open ") + Agents.Name(f.Agent), Action = "open", Primary = v.Buttons.Count == 0 });
                     v.Closable = true; v.CanReply = true;
                     break;
                 case "done":
@@ -2131,7 +2176,7 @@ namespace ClaudeNotifier
             }
         }
 
-        void DrawLogo(Graphics g, float cx, float cy, float r, Color c, float width) { Logo.Draw(g, cx, cy, r, c, width, curAgent == "antigravity" ? "orbit" : Cfg.Logo); }
+        void DrawLogo(Graphics g, float cx, float cy, float r, Color c, float width) { Logo.Draw(g, cx, cy, r, c, width, curAgent == "antigravity" ? "orbit" : curAgent == "codex" ? "prompt" : Cfg.Logo); }
 
         void DrawMini(Graphics g, RectangleF shape, float a, Color sc, long now)
         {
@@ -2253,7 +2298,7 @@ namespace ClaudeNotifier
             using (var b = new SolidBrush(A(Fg2, a)))
             {
                 g.DrawString(v.Time, fHead, b, new RectangleF(right - tw, P(13), tw + P(2), P(18)), sfLine);
-                string head = (v.Agent == "antigravity" ? "ANTIGRAVITY" : "CLAUDE") + (v.Project.Length > 0 ? "  ·  " + v.Project : "");
+                string head = Agents.Name(v.Agent).ToUpperInvariant() + (v.Project.Length > 0 ? "  ·  " + v.Project : "");
                 g.DrawString(head, fHead, b, new RectangleF(pad + P(26), P(13), right - tw - pad - P(32), P(18)), sfLine);
             }
             if (!v.ChevR.IsEmpty)
@@ -2437,7 +2482,7 @@ namespace ClaudeNotifier
                 if (f != null) { f.Dismissed = true; if (f.State != "working") f.State = "idle"; }
                 Collapse(); ModelChanged(); return;
             }
-            if (action == "open") { if (f != null && f.Agent == "antigravity") FocusApp("Antigravity"); else FocusClaude(); return; }
+            if (action == "open") { if (f != null && f.Agent != "claude") FocusApp(Agents.Process(f.Agent)); else FocusClaude(); return; }
             if (action == "prev" || action == "next")
             {
                 var l = ActiveList();
@@ -2465,11 +2510,11 @@ namespace ClaudeNotifier
         {
             if (string.IsNullOrEmpty(text)) return;
             try { Clipboard.SetText(text); } catch { }
-            if (f != null && f.Agent == "antigravity")
+            if (f != null && f.Agent != "claude")
             {
-                // no safe way to know which Antigravity conversation is open: copy and bring it to the front
-                FocusApp("Antigravity");
-                tray.ShowBalloonTip(3000, "Antigravity", L.T("Resposta copiada, cola com Ctrl+V: ", "Reply copied, paste with Ctrl+V: ") + text, ToolTipIcon.Info);
+                // no safe way to know which conversation is open there: copy and bring the app to the front
+                FocusApp(Agents.Process(f.Agent));
+                tray.ShowBalloonTip(3000, Agents.Name(f.Agent), L.T("Resposta copiada, cola com Ctrl+V: ", "Reply copied, paste with Ctrl+V: ") + text, ToolTipIcon.Info);
                 return;
             }
             string want = "";
@@ -2654,6 +2699,18 @@ namespace ClaudeNotifier
                         float dx = (float)Math.Cos(a) * r, dy = (float)Math.Sin(a) * r;
                         g.DrawLine(pen, cx - dx, cy - dy, cx + dx, cy + dy);
                     }
+                }
+                return;
+            }
+            if (style == "prompt")
+            {
+                // a terminal prompt: chevron and cursor
+                using (var pen = new Pen(c, width))
+                {
+                    pen.StartCap = LineCap.Round; pen.EndCap = LineCap.Round; pen.LineJoin = LineJoin.Round;
+                    float s2 = r * 0.55f;
+                    g.DrawLines(pen, new[] { new PointF(cx - r * 0.85f, cy - s2), new PointF(cx - r * 0.85f + s2, cy), new PointF(cx - r * 0.85f, cy + s2) });
+                    g.DrawLine(pen, cx + r * 0.05f, cy + s2, cx + r * 0.85f, cy + s2);
                 }
                 return;
             }
@@ -2843,7 +2900,7 @@ namespace ClaudeNotifier
         readonly float S;
         static readonly Color Bg = Color.FromArgb(24, 24, 27), Card = Color.FromArgb(36, 36, 40);
         static readonly Color Fg = Color.FromArgb(240, 240, 244), Dim = Color.FromArgb(150, 150, 160);
-        static readonly Color Orange = Color.FromArgb(217, 119, 87), Violet = Color.FromArgb(124, 131, 255), Green = Color.FromArgb(52, 199, 89);
+        static readonly Color Orange = Color.FromArgb(217, 119, 87), Violet = Color.FromArgb(124, 131, 255), Teal = Color.FromArgb(52, 190, 160), Green = Color.FromArgb(52, 199, 89);
         readonly Font fH1, fSec, fRow, fSub;
         readonly Panel body;
         Label usingLbl;
@@ -2896,7 +2953,9 @@ namespace ClaudeNotifier
             Toggle(L.T("Aprovar comandos do Antigravity aqui", "Approve Antigravity commands here"),
                 L.T("Cada comando de terminal espera por Autorizar/Rejeitar.", "Every terminal command waits for Allow/Deny."),
                 C.AntigravityApproveCommands, delegate (bool v) { C.AntigravityApproveCommands = v; ApplyAgents(); }, true);
+            AgentRow("Codex", Teal, Codex.Installed(), C.AgentCodex, delegate (bool v) { C.AgentCodex = v; ApplyAgents(); });
             Note(L.T("As conversas que já estavam abertas só ficam ligadas depois de as reabrires.", "Conversations that were already open connect after you reopen them."));
+            if (C.AgentCodex) Note(L.T("No Codex, confia nos hooks uma vez: /hooks no terminal ou Definições › Hooks na app.", "In Codex, trust the hooks once: /hooks in the terminal or Settings › Hooks in the app."));
 
             Section(L.T("NOTIFICAÇÕES", "NOTIFICATIONS"));
             Toggle(L.T("Terminou", "Finished"), null, C.NotifyDone, delegate (bool v) { C.NotifyDone = v; isl.ConfigChanged(); }, false);
@@ -2940,6 +2999,7 @@ namespace ClaudeNotifier
             var on = new List<string>();
             if (C.AgentClaude) on.Add("Claude Code");
             if (C.AgentAntigravity) on.Add("Antigravity");
+            if (C.AgentCodex) on.Add("Codex");
             usingLbl.Text = on.Count == 0 ? L.T("Nenhum agente ligado.", "No agent connected.") : L.T("A usar: ", "Using: ") + string.Join("  ·  ", on.ToArray());
         }
 
@@ -2949,6 +3009,7 @@ namespace ClaudeNotifier
             try { Installer.ApplyAgents(C); }
             catch (Exception ex) { MessageBox.Show(this, ex.Message, "Claude Notifier", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
             UpdateUsing();
+            BeginInvoke((Action)Build);   // agent notes depend on what is on
         }
 
         // ------------------------------------------------------------ building blocks
@@ -3201,6 +3262,7 @@ namespace ClaudeNotifier
             {
                 // first install: preselect the agents found on this PC and open the settings window to confirm
                 cfg.AgentAntigravity = Antigravity.Installed();
+                cfg.AgentCodex = Codex.Installed();
                 cfg.ShowSettingsOnStart = true;
                 cfg.Save();
             }
@@ -3216,6 +3278,7 @@ namespace ClaudeNotifier
         {
             try { SetClaude(cfg.AgentClaude, cfg); } catch (Exception ex) { U.Log("claude hooks: " + ex.Message); }
             try { SetAntigravity(cfg.AgentAntigravity, cfg); } catch (Exception ex) { U.Log("antigravity hooks: " + ex.Message); }
+            try { SetCodex(cfg.AgentCodex, cfg); } catch (Exception ex) { U.Log("codex hooks: " + ex.Message); }
         }
 
         // ---------------------------------------------------------------- Claude Code: ~/.claude/settings.json
@@ -3318,6 +3381,81 @@ namespace ClaudeNotifier
             return g;
         }
 
+        // ---------------------------------------------------------------- Codex: %CODEX_HOME%\hooks.json (default ~/.codex)
+        // Same event names and payloads as Claude Code; commands only (no http hooks), so curl forwards stdin.
+        // Codex runs a new or changed hook only after the user trusts it (/hooks in the CLI, Settings > Hooks in the app).
+        public static string CodexHooksPath
+        {
+            get
+            {
+                string home = Environment.GetEnvironmentVariable("CODEX_HOME");
+                if (string.IsNullOrEmpty(home)) home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex");
+                return Path.Combine(home, "hooks.json");
+            }
+        }
+
+        public static void SetCodex(bool on, Config cfg)
+        {
+            string hp = CodexHooksPath;
+            var root = new Dictionary<string, object>();
+            if (File.Exists(hp))
+            {
+                string bak = hp + ".bak-notifier";
+                if (!File.Exists(bak)) File.Copy(hp, bak);
+                string txt = File.ReadAllText(hp, Encoding.UTF8);
+                if (txt.Trim().Length > 0) root = U.Js().Deserialize<Dictionary<string, object>>(txt);
+                if (root == null) root = new Dictionary<string, object>();
+            }
+            else if (!on) return;
+            var hooks = U.Obj(root, "hooks");
+            if (hooks == null) { hooks = new Dictionary<string, object>(); root["hooks"] = hooks; }
+            RemoveOurs(hooks, cfg);
+            if (on)
+            {
+                var launch = Cmd(CxLauncher(), 30); launch["async"] = true;
+                Add(hooks, "SessionStart", null, launch);
+                Add(hooks, "SessionStart", null, Cmd(CxCurl(cfg, "start", 5), 8));
+                Add(hooks, "UserPromptSubmit", null, Cmd(CxCurl(cfg, "prompt", 5), 8));
+                Add(hooks, "PreToolUse", "*", Cmd(CxCurl(cfg, "pre", 3), 5));
+                Add(hooks, "PermissionRequest", "*", Cmd(CxCurl(cfg, "permission", cfg.PermissionTimeoutSec + 10), cfg.PermissionTimeoutSec + 15));
+                Add(hooks, "PostToolUse", "*", Cmd(CxCurl(cfg, "tool", 5), 8));
+                Add(hooks, "Stop", null, Cmd(CxCurl(cfg, "stop", 8), 12));
+                var end = Cmd(CxCurl(cfg, "end", 2), 3); end["async"] = true;
+                Add(hooks, "SessionEnd", null, end);
+            }
+            if (hooks.Count == 0) root.Remove("hooks");
+            if (root.Count == 0 && !on) { try { File.Delete(hp); } catch { } return; }
+            Directory.CreateDirectory(Path.GetDirectoryName(hp));
+            File.WriteAllText(hp, U.Pretty(root), new UTF8Encoding(false));
+        }
+
+        // Codex does not document which shell runs hooks on Windows, so the command holds only plain words:
+        // the curl options with shell-special characters ("@-") live in a small curl config file.
+        static string CurlRc
+        {
+            get
+            {
+                string f = Path.Combine(Config.Dir, "hook.curlrc");
+                string body = "header = \"Content-Type: application/json\"\ndata-binary = \"@-\"\nsilent\n";
+                try { if (!File.Exists(f) || File.ReadAllText(f) != body) { Directory.CreateDirectory(Config.Dir); File.WriteAllText(f, body, new UTF8Encoding(false)); } } catch { }
+                return f;
+            }
+        }
+
+        static string CxCurl(Config c, string evt, int maxSec)
+        {
+            string curl = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "curl.exe");
+            if (curl.IndexOf(' ') >= 0) curl = "curl.exe";
+            return curl.Replace('\\', '/') + " -m " + maxSec + " -K " + Q(CurlRc.Replace('\\', '/')) + " http://127.0.0.1:" + c.Port + "/hook/cx-" + evt + "?k=" + c.Token;
+        }
+
+        static string CxLauncher()
+        {
+            string ps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe");
+            if (ps.IndexOf(' ') >= 0) ps = "powershell.exe";
+            return ps.Replace('\\', '/') + " -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File " + Q(Path.Combine(Program.BaseDir, "ClaudeNotifier.ps1").Replace('\\', '/'));
+        }
+
         // cmd.exe /c drops the first and last quote when a command starts with one, so these never start with a quote
         static string Q(string path) { return path.IndexOf(' ') >= 0 ? "\"" + path + "\"" : path; }
 
@@ -3367,6 +3505,7 @@ namespace ClaudeNotifier
             var cfg = Config.Load();
             try { SetClaude(false, cfg); } catch (Exception ex) { U.Log("uninstall claude: " + ex.Message); }
             try { SetAntigravity(false, cfg); } catch (Exception ex) { U.Log("uninstall antigravity: " + ex.Message); }
+            try { SetCodex(false, cfg); } catch (Exception ex) { U.Log("uninstall codex: " + ex.Message); }
             Startup.Apply(false);
             try { if (File.Exists(Startup.DesktopLink)) File.Delete(Startup.DesktopLink); } catch { }
             try { if (File.Exists(Startup.StartMenuLink)) File.Delete(Startup.StartMenuLink); } catch { }

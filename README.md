@@ -37,6 +37,9 @@ or see what it finished. You can answer from the card without switching windows.
   and symbol. Antigravity has no "permission requested" hook, so by default the card only warns when a terminal
   command seems to be waiting for you; with *Approve Antigravity commands here* on, every terminal command waits
   for Allow / Deny on the card (answered through its official `PreToolUse` hook).
+- **OpenAI Codex too.** Its hooks match Claude Code's, so it gets the full set: working, done, errors and real
+  Allow / Deny through its `PermissionRequest` hook. Codex runs a new hook only after you trust it once
+  (`/hooks` in the CLI, *Settings › Hooks* in the app).
 - A settings window (right-click → *Settings…*) shows which agents are connected and every option.
 - Drag the ball anywhere; right-click it (or the tray icon) for settings; double-click the card to close it.
 - Frosted-glass card, "ink in water" state transitions, a breathing status dot, a short original chime
@@ -93,7 +96,7 @@ no process is started per event. The app keeps one state per `session_id`, so se
 ## Limitations
 
 - Windows only.
-- Antigravity: replies are copied to the clipboard and Antigravity is brought to the front (there is no safe way to
+- Antigravity and Codex: replies are copied to the clipboard and the app is brought to the front (there is no safe way to
   know which of its conversations is open).
 - Replies are typed into the Claude **desktop app**; for the CLI in a terminal they are copied to the clipboard.
 - Hooks cannot inject a free-text reply into a finished turn, so replies go through the app's message box.
