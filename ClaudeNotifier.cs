@@ -2202,17 +2202,6 @@ namespace ClaudeNotifier
             {
                 using (var p = new Pen(A(sc, a), w)) g.DrawEllipse(p, rect);
             }
-            if (view.Count > 1)
-            {
-                // how many conversations are active; red when another one needs you
-                float br = P(5.2f);
-                float bx = cx + rr * 0.78f, by = cy + rr * 0.78f;
-                using (var b = new SolidBrush(A(view.Others > 0 ? Red : Color.FromArgb(255, 72, 72, 78), a)))
-                    g.FillEllipse(b, bx - br, by - br, br * 2, br * 2);
-                var sfc = new StringFormat(); sfc.Alignment = StringAlignment.Center; sfc.LineAlignment = StringAlignment.Center;
-                using (var tb = new SolidBrush(A(Color.White, a)))
-                    g.DrawString(view.Count > 9 ? "9+" : view.Count.ToString(), fBadge, tb, new RectangleF(bx - br, by - br + P(0.5f), br * 2, br * 2), sfc);
-            }
         }
 
         void DrawChevronLR(Graphics g, RectangleF r, int dir, bool hov, float a)

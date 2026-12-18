@@ -30,8 +30,7 @@ or see what it finished. You can answer from the card without switching windows.
   text into the conversation's message box in the Claude desktop app. It is **sent only when the window shows
   that same conversation** (window title = conversation title); otherwise it is only copied and you are told
   which conversation to open. Auto-send can be turned off in the menu.
-- **Several conversations.** The ball shows how many are active (red when another one needs you); flip
-  between them with ‹ › on the card.
+- **Several conversations.** Flip between them with ‹ › on the card, which shows *2/3*.
 - **Do not disturb.** The ball hides while a full-screen app, game or presentation is in front.
 - **Google Antigravity too.** Turn it on in the settings window: its conversations show with their own colour
   and symbol. Antigravity has no "permission requested" hook, so by default the card only warns when a terminal
