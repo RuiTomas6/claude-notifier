@@ -2501,8 +2501,7 @@ namespace ClaudeNotifier
             try { Clipboard.SetText(text); } catch { }
             if (f != null && f.Agent != "claude")
             {
-                // no safe way to know which conversation is open there: copy and bring the app to the front
-                FocusApp(Agents.Process(f.Agent));
+                // no safe way to know which conversation is open there: only copy, do not pull you away
                 tray.ShowBalloonTip(3000, Agents.Name(f.Agent), L.T("Resposta copiada, cola com Ctrl+V: ", "Reply copied, paste with Ctrl+V: ") + text, ToolTipIcon.Info);
                 return;
             }
@@ -2513,11 +2512,28 @@ namespace ClaudeNotifier
                 if (t.Length > 0) f.Title = t;
                 want = f.Title;
             }
+            if (want.Length == 0)
+            {
+                // unknown conversation (e.g. a CLI session in a terminal): do not type into whatever is open
+                tray.ShowBalloonTip(3000, "Claude", L.T("Resposta copiada, cola com Ctrl+V: ", "Reply copied, paste with Ctrl+V: ") + text, ToolTipIcon.Info);
+                return;
+            }
+            // the paste needs the Claude window in front for a moment; afterwards you are put back where you were
+            IntPtr back = N.GetForegroundWindow();
+            bool wasMin = false;
             if (!FocusClaude())
             {
                 tray.ShowBalloonTip(3000, "Claude", L.T("Resposta copiada: ", "Reply copied: ") + text, ToolTipIcon.Info);
                 return;
             }
+            if (back == claudeWnd) back = IntPtr.Zero;
+            wasMin = lastFocusWasMin;
+            Action goBack = delegate
+            {
+                if (back == IntPtr.Zero || !N.IsWindowVisible(back)) return;
+                if (wasMin) N.ShowWindow(claudeWnd, 6);   // minimise it again
+                ForceForeground(back);
+            };
             var tm = new System.Windows.Forms.Timer(); tm.Interval = 350;
             tm.Tick += delegate
             {
@@ -2531,15 +2547,10 @@ namespace ClaudeNotifier
                 int dash = wt.LastIndexOf(" — ", StringComparison.Ordinal);
                 string open = (dash > 0 ? wt.Substring(0, dash) : wt).Trim();
                 bool same = want.Length > 0 && open.Length > 0 && (open == want || open.StartsWith(want) || (open.Length >= 12 && want.StartsWith(open)));
-                if (want.Length == 0)
-                {
-                    // unknown conversation (e.g. a CLI session in a terminal): do not type into whatever is open
-                    tray.ShowBalloonTip(3000, "Claude", L.T("Resposta copiada, cola com Ctrl+V: ", "Reply copied, paste with Ctrl+V: ") + text, ToolTipIcon.Info);
-                    return;
-                }
                 if (!same)
                 {
                     // another conversation is open: never type into it
+                    goBack();
                     tray.ShowBalloonTip(4000, "Claude", L.T("Abre a conversa “", "Open the conversation “") + want + L.T("” para enviar. A resposta está copiada.", "” to send it. The reply is copied."), ToolTipIcon.Info);
                     return;
                 }
@@ -2556,6 +2567,9 @@ namespace ClaudeNotifier
                     t2.Stop(); t2.Dispose();
                     if (N.GetForegroundWindow() != claudeWnd) return;
                     N.keybd_event(0x0D, 0, 0, IntPtr.Zero); N.keybd_event(0x0D, 0, 2, IntPtr.Zero);
+                    var t3 = new System.Windows.Forms.Timer(); t3.Interval = 250;
+                    t3.Tick += delegate { t3.Stop(); t3.Dispose(); goBack(); };
+                    t3.Start();
                 };
                 t2.Start();
             };
@@ -2624,7 +2638,16 @@ namespace ClaudeNotifier
             }
             if (h == IntPtr.Zero) return false;
             claudeWnd = h;
-            if (N.IsIconic(h)) N.ShowWindow(h, 9);
+            lastFocusWasMin = N.IsIconic(h);
+            if (lastFocusWasMin) N.ShowWindow(h, 9);
+            ForceForeground(h);
+            return true;
+        }
+
+        static bool lastFocusWasMin;
+
+        static void ForceForeground(IntPtr h)
+        {
             // No ALT tap: in the Claude app ALT opens the menu bar. The click on the island is the last input,
             // so we may take the foreground; joining the foreground thread's input makes it reliable.
             IntPtr fg = N.GetForegroundWindow();
@@ -2634,7 +2657,6 @@ namespace ClaudeNotifier
             bool attached = fgThread != 0 && fgThread != me && N.AttachThreadInput(me, fgThread, true);
             try { N.BringWindowToTop(h); N.SetForegroundWindow(h); }
             finally { if (attached) N.AttachThreadInput(me, fgThread, false); }
-            return true;
         }
 
         // ============================================================ tray icon
