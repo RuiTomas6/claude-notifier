@@ -33,6 +33,11 @@ or see what it finished. You can answer from the card without switching windows.
 - **Several conversations.** The ball shows how many are active (red when another one needs you); flip
   between them with ‹ › on the card.
 - **Do not disturb.** The ball hides while a full-screen app, game or presentation is in front.
+- **Google Antigravity too.** Turn it on in the settings window: its conversations show with their own colour
+  and symbol. Antigravity has no "permission requested" hook, so by default the card only warns when a terminal
+  command seems to be waiting for you; with *Approve Antigravity commands here* on, every terminal command waits
+  for Allow / Deny on the card (answered through its official `PreToolUse` hook).
+- A settings window (right-click → *Settings…*) shows which agents are connected and every option.
 - Drag the ball anywhere; right-click it (or the tray icon) for settings; double-click the card to close it.
 - Frosted-glass card, "ink in water" state transitions, a breathing status dot, a short original chime
   (default volume 18%, can be muted).
@@ -88,6 +93,8 @@ no process is started per event. The app keeps one state per `session_id`, so se
 ## Limitations
 
 - Windows only.
+- Antigravity: replies are copied to the clipboard and Antigravity is brought to the front (there is no safe way to
+  know which of its conversations is open).
 - Replies are typed into the Claude **desktop app**; for the CLI in a terminal they are copied to the clipboard.
 - Hooks cannot inject a free-text reply into a finished turn, so replies go through the app's message box.
 - The card is excluded from screenshots/recordings while the glass effect is on (`HideFromCapture`).

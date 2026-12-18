@@ -51,6 +51,10 @@ namespace ClaudeNotifier
         public bool QuietFullscreen { get; set; }   // hide while a full-screen app / game / presentation is in front
         public string Language { get; set; }        // auto | pt | en
         public string Logo { get; set; }            // island (own mark) | spark
+        public bool AgentClaude { get; set; }       // integrate with Claude Code
+        public bool AgentAntigravity { get; set; }  // integrate with Google Antigravity
+        public bool AntigravityApproveCommands { get; set; }  // every Antigravity terminal command waits for Allow/Deny on the card
+        public bool ShowSettingsOnStart { get; set; }
         public bool AutoSend { get; set; }          // reply buttons send (Enter) when the right conversation is open
         public int OffX { get; set; }               // where the ball was dragged to (px from top-centre)
         public int OffY { get; set; }
@@ -63,6 +67,7 @@ namespace ClaudeNotifier
             StartWithWindows = true; Pinned = false; TrayIcon = true;
             Glass = true; GlassTint = 66; HideFromCapture = true; SoundVolume = 18; ShowIsland = true;
             QuietFullscreen = true; Language = "auto"; AutoSend = true; Logo = "island";
+            AgentClaude = true; AgentAntigravity = false; AntigravityApproveCommands = false; ShowSettingsOnStart = false;
         }
 
         public static readonly string Dir = Path.Combine(Path.Combine(
@@ -248,6 +253,8 @@ namespace ClaudeNotifier
         public long Ts;
         public bool Dismissed;
         public string Title = "", TranscriptPath = "";   // conversation title (as the Claude window shows it)
+        public string Agent = "claude";                  // claude | antigravity
+        public string PendingCmd = ""; public long PendingSince;   // Antigravity: command that has not finished yet
         public long WorkStart;                            // when the current task was given
         public int Order;                                 // stable order for switching between sessions
         public List<string> StepNames = new List<string>(), StepStatus = new List<string>();
@@ -255,7 +262,7 @@ namespace ClaudeNotifier
 
     class PermReq
     {
-        public string SessionId = "", Project = "", Tool = "", Description = "", Summary = "";
+        public string SessionId = "", Project = "", Tool = "", Description = "", Summary = "", Agent = "claude";
         public long WallTs, Started, Deadline;
         public readonly ManualResetEvent Ev = new ManualResetEvent(false);
         public volatile string Result;  // allow | deny | pass
@@ -267,7 +274,7 @@ namespace ClaudeNotifier
     {
         public string State = "idle", Project = "", Title = "", Body = "", Code = "", Ask = "", Time = "";
         public int Others, Index, Count;
-        public string SessionId = "", ProgressText = "";
+        public string SessionId = "", ProgressText = "", Agent = "claude";
         public float Progress = -1;
         public bool Closable, CanDetails, CanReply, Replying;
         public List<Btn> Buttons = new List<Btn>();
@@ -279,7 +286,7 @@ namespace ClaudeNotifier
         {
             var sb = new StringBuilder(State).Append('|').Append(Title).Append('|').Append(Body).Append('|')
                 .Append(Code).Append('|').Append(Ask).Append('|').Append(Project).Append('|').Append(Others)
-                .Append('|').Append(Index).Append('/').Append(Count).Append('|').Append(ProgressText).Append('|').Append(Replying);
+                .Append('|').Append(Agent).Append('|').Append(Index).Append('/').Append(Count).Append('|').Append(ProgressText).Append('|').Append(Replying);
             foreach (var b in Buttons) sb.Append('|').Append(b.Label);
             return sb.ToString();
         }
@@ -397,7 +404,14 @@ namespace ClaudeNotifier
             catch (Exception ex) { U.Log("transcript: " + ex.Message); }
 
             if (text.Length == 0) text = lastMsg ?? "";
-            text = U.Clean(text);
+            FromText(s, text);
+        }
+
+        public static void FillFromText(Sess s, string text) { s.Message = ""; s.Ask = ""; s.Actions.Clear(); FromText(s, text); }
+
+        static void FromText(Sess s, string text)
+        {
+            text = U.Clean(text ?? "");
             if (s.Message.Length == 0)
             {
                 var parts = text.Split(new[] { "\n\n" }, StringSplitOptions.RemoveEmptyEntries);
@@ -411,6 +425,119 @@ namespace ClaudeNotifier
                 if (s.Ask.Length > 0 && s.Message.EndsWith(s.Ask)) s.Message = s.Message.Substring(0, s.Message.Length - s.Ask.Length).Trim();
             }
             if (s.Message.Length == 0 && s.Ask.Length == 0) s.Message = L.T("Pronto.", "Done.");
+        }
+    }
+
+    // ================================================================ Antigravity
+    static class Antigravity
+    {
+        // Last model answer of the current turn, from Antigravity's transcript.jsonl
+        public static void Fill(Sess s, string path)
+        {
+            string text = "";
+            s.Message = ""; s.Ask = ""; s.Actions.Clear();
+            try
+            {
+                if (!string.IsNullOrEmpty(path) && File.Exists(path))
+                {
+                    string tail;
+                    using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    {
+                        long start = Math.Max(0, fs.Length - 2 * 1024 * 1024);
+                        fs.Seek(start, SeekOrigin.Begin);
+                        tail = new StreamReader(fs, Encoding.UTF8).ReadToEnd();
+                        if (start > 0) { int nl = tail.IndexOf('\n'); tail = nl >= 0 ? tail.Substring(nl + 1) : ""; }
+                    }
+                    var js = U.Js();
+                    var lines = tail.Split('\n');
+                    for (int i = lines.Length - 1; i >= 0; i--)
+                    {
+                        string line = lines[i].Trim();
+                        if (line.Length == 0) continue;
+                        Dictionary<string, object> e;
+                        try { e = js.Deserialize<Dictionary<string, object>>(line); } catch { continue; }
+                        if (U.Str(e, "type") == "USER_INPUT") break;
+                        if (U.Str(e, "source") == "MODEL" && U.Str(e, "type") == "PLANNER_RESPONSE")
+                        {
+                            string c = U.Str(e, "content");
+                            if (c.Trim().Length > 0) { text = c; break; }
+                        }
+                    }
+                }
+            }
+            catch (Exception ex) { U.Log("ag transcript: " + ex.Message); }
+            Transcript.FillFromText(s, text);
+        }
+
+        static string CleanInput(string t)
+        {
+            var m = Regex.Match(t ?? "", "<USER_REQUEST>([\\s\\S]*?)</USER_REQUEST>");
+            if (m.Success) t = m.Groups[1].Value;
+            return U.Trunc(U.Clean(t ?? "").Trim(), 400);
+        }
+
+        // Antigravity hook payload -> the notifier's own events (same shapes as Claude Code's)
+        public static Dictionary<string, object> Translate(string agEvt, Dictionary<string, object> a, Config cfg, out string evt)
+        {
+            evt = null;
+            var d = new Dictionary<string, object>();
+            d["session_id"] = "ag:" + U.Str(a, "conversationId");
+            d["agent"] = "antigravity";
+            string cwd = U.Str(a, "cwd");
+            if (cwd.Length == 0)
+            {
+                object wp; a.TryGetValue("workspacePaths", out wp);
+                var arr = wp as ArrayList;
+                if (arr != null && arr.Count > 0 && arr[0] != null) cwd = arr[0].ToString();
+            }
+            if (cwd.StartsWith("file:///")) cwd = Uri.UnescapeDataString(cwd.Substring(8));
+            d["cwd"] = cwd;
+            d["transcript_path"] = U.Str(a, "transcriptPath");
+            var tc = U.Obj(a, "toolCall");
+            if (tc != null)
+            {
+                d["tool_name"] = U.Str(tc, "name");
+                d["tool_input"] = U.Obj(tc, "args") ?? new Dictionary<string, object>();
+                d["tool_use_id"] = U.Str(tc, "id");
+            }
+            switch (agEvt)
+            {
+                case "ag-start": evt = "start"; break;
+                case "ag-preinv":
+                {
+                    object n; a.TryGetValue("invocationNum", out n);
+                    int num = 1; try { num = Convert.ToInt32(n); } catch { }
+                    if (num == 0) { evt = "prompt"; d["prompt"] = CleanInput(U.Str(a, "lastUserInput")); }
+                    break;
+                }
+                case "ag-pre":
+                {
+                    string name = U.Str(d, "tool_name");
+                    if (name == "ask_question") { evt = "ask"; d["tool_name"] = "ask_question"; }
+                    else if (name == "run_command" && cfg.AntigravityApproveCommands) evt = "permission";
+                    else evt = "pre";
+                    break;
+                }
+                case "ag-post":
+                    evt = "tool";
+                    if (U.Str(a, "error").Length > 0) d["hook_event_name"] = "PostToolUseFailure";
+                    break;
+                case "ag-stop":
+                {
+                    string reason = U.Str(a, "terminationReason"), err = U.Str(a, "error");
+                    if (reason == "ERROR" || reason.StartsWith("MAX_")) { evt = "stopfail"; d["error"] = err.Length > 0 ? err : reason; }
+                    else if (reason == "USER_CANCELED") { evt = "stop"; d["cancelled"] = true; }
+                    else evt = "stop";
+                    break;
+                }
+            }
+            return d;
+        }
+
+        public static bool Installed()
+        {
+            return Directory.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Programs\Antigravity"))
+                || Directory.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), @".gemini\antigravity"));
         }
     }
 
@@ -534,6 +661,8 @@ namespace ClaudeNotifier
                 if (part.StartsWith("k=")) token = Uri.UnescapeDataString(part.Substring(2));
             if (token != ui.Cfg.Token) return null;
             if (path == "/ui/show") { ui.Post(delegate { ui.ShowFromLauncher(); }); return "{}"; }
+            if (path == "/ui/settings") { ui.Post(delegate { ui.OpenSettings(); }); return "{}"; }
+            if (path == "/debug/settingsshot") { ui.Post(delegate { ui.SettingsShot(Path.Combine(Config.Dir, "settings.png")); }); return "{}"; }
             if (path == "/debug/act")   // test helper: same as clicking a button of the card
             {
                 Dictionary<string, object> dd = null;
@@ -556,31 +685,47 @@ namespace ClaudeNotifier
             try { d = U.Js().Deserialize<Dictionary<string, object>>(json); } catch { d = null; }
             if (d == null) d = new Dictionary<string, object>();
 
+            bool ag = evt.StartsWith("ag-");
+            if (ag)
+            {
+                if (!ui.Cfg.AgentAntigravity) return "{}";
+                string mapped;
+                d = Antigravity.Translate(evt, d, ui.Cfg, out mapped);
+                if (mapped == null) return "{}";
+                evt = mapped;
+            }
+            else if (!ui.Cfg.AgentClaude) return "{}";
+
             string sid = U.Str(d, "session_id");
             string uid = U.Str(d, "tool_use_id");
             if (Duplicate(evt + "|" + sid + "|" + (uid.Length > 0 ? uid : json.GetHashCode().ToString()))) return "{}";
 
-            
-            if (evt == "permission") return Permission(c, d);
+            if (evt == "permission") return Permission(c, d, ag);
 
             Sess parsed = null;
             if (evt == "stop")
             {
                 parsed = new Sess();
-                Transcript.Fill(parsed, U.Str(d, "transcript_path"), U.Str(d, "last_assistant_message"));
+                if (ag)
+                {
+                    if (d.ContainsKey("cancelled")) Transcript.FillFromText(parsed, L.T("Cancelado.", "Cancelled."));
+                    else Antigravity.Fill(parsed, U.Str(d, "transcript_path"));
+                }
+                else Transcript.Fill(parsed, U.Str(d, "transcript_path"), U.Str(d, "last_assistant_message"));
             }
             ui.Post(delegate { ui.OnEvent(evt, d, parsed); });
             return "{}";
         }
 
-        string Permission(TcpClient c, Dictionary<string, object> d)
+        string Permission(TcpClient c, Dictionary<string, object> d, bool ag)
         {
             string tool = U.Str(d, "tool_name");
             if (tool == "AskUserQuestion" || !ui.Cfg.NotifyPermission) return "{}";
             var ti = U.Obj(d, "tool_input");
             var req = new PermReq();
             req.SessionId = U.Str(d, "session_id");
-            req.Tool = tool;
+            req.Agent = ag ? "antigravity" : "claude";
+            req.Tool = ag && tool == "run_command" ? L.T("o terminal", "the terminal") : tool;
             req.Description = U.Str(ti, "description");
             req.Summary = Summarize(tool, ti);
             string cwd = U.Str(d, "cwd").TrimEnd('\\', '/');
@@ -599,6 +744,13 @@ namespace ClaudeNotifier
             string r = req.Result ?? "pass";
             ui.Post(delegate { ui.RemovePerm(req); });
 
+            if (ag)
+            {
+                // Antigravity PreToolUse: auto_approve skips its own prompt, deny blocks, {} = its normal flow
+                if (r == "allow") return "{\"decision\":\"auto_approve\"}";
+                if (r == "deny") return "{\"decision\":\"deny\",\"reason\":\"" + L.T("O utilizador rejeitou este comando na notificação.", "The user denied this command from the notifier.") + "\"}";
+                return "{}";
+            }
             if (r == "allow")
                 return "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\"}}}";
             if (r == "deny")
@@ -609,7 +761,7 @@ namespace ClaudeNotifier
         static string Summarize(string tool, Dictionary<string, object> ti)
         {
             if (ti == null) return tool;
-            foreach (var k in new[] { "command", "file_path", "notebook_path", "url", "pattern", "query", "path" })
+            foreach (var k in new[] { "command", "CommandLine", "file_path", "TargetFile", "AbsolutePath", "notebook_path", "url", "Url", "pattern", "query", "Query", "path" })
             {
                 string v = U.Str(ti, k);
                 if (v.Length > 0) return U.Trunc(v, 1200);
@@ -722,6 +874,22 @@ namespace ClaudeNotifier
                 case "Skill": return L.T("A usar a skill ", "Using skill ") + a("skill");
                 case "ToolSearch": return L.T("A carregar ferramentas", "Loading tools");
             }
+            if (ti != null && (tool.Contains("_") || tool == tool.ToLowerInvariant()) && !tool.StartsWith("mcp__"))
+            {
+                // Antigravity tool names (run_command, view_file, write_to_file, replace_file_content, grep_search…)
+                string file = "", q = "";
+                foreach (var k in new[] { "TargetFile", "AbsolutePath", "FilePath", "File", "Path", "SearchPath", "DirectoryPath" }) { if (a(k).Length > 0) { file = a(k); break; } }
+                foreach (var k in new[] { "CommandLine", "Query", "SearchQuery", "Pattern", "Url" }) { if (a(k).Length > 0) { q = a(k); break; } }
+                string n = tool.ToLowerInvariant();
+                if (n.Contains("command")) return L.T("A correr: ", "Running: ") + One(q, 60);
+                if (n.Contains("view") || n.Contains("read")) return L.T("A ler ", "Reading ") + FileName(file);
+                if (n.Contains("write") || n.Contains("create")) return L.T("A escrever ", "Writing ") + FileName(file);
+                if (n.Contains("replace") || n.Contains("edit")) return L.T("A editar ", "Editing ") + FileName(file);
+                if (n.Contains("search") || n.Contains("grep") || n.Contains("find")) return L.T("A procurar ", "Searching ") + One(q.Length > 0 ? q : FileName(file), 40);
+                if (n.Contains("browser")) return L.T("A usar o browser", "Using the browser");
+                if (n.Contains("task")) return L.T("A atualizar tarefas", "Updating tasks");
+                if (n.Contains("subagent")) return L.T("Subagente", "Subagent");
+            }
             if (tool.StartsWith("mcp__"))
             {
                 if (tool.Contains("update_plan")) return L.T("A atualizar o plano", "Updating the plan");
@@ -768,7 +936,9 @@ namespace ClaudeNotifier
         [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint a, uint b, bool attach);
         [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder sb, int max);
-        [DllImport("shell32.dll")] public static extern int SHQueryUserNotificationState(out int state);
+        [DllImport("shell32.dll")]
+        public static extern int SHQueryUserNotificationState(out int state);
+        [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, string l);
         [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
         [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
@@ -789,6 +959,9 @@ namespace ClaudeNotifier
         bool light;
         Color Bg, Fg, Fg2, BodyC, BtnC, CodeC, Edge;
         static readonly Color Orange = Color.FromArgb(217, 119, 87);
+        static readonly Color AgAccent = Color.FromArgb(124, 131, 255);
+        string curAgent = "claude";
+        Color Accent { get { return curAgent == "antigravity" ? AgAccent : Orange; } }
         static readonly Color Amber = Color.FromArgb(236, 172, 62);
         static readonly Color Blue = Color.FromArgb(96, 146, 255);
         static readonly Color Green = Color.FromArgb(82, 196, 120);
@@ -902,7 +1075,7 @@ namespace ClaudeNotifier
                 it.Tag = val; miVol.DropDownItems.Add(it);
             }
             menu.Items.Add(miVol); miVolume = miVol;
-            menu.Items.Add(L.T("Abrir configuração", "Open settings"), null, delegate { try { Process.Start("notepad.exe", "\"" + Config.FilePath + "\""); } catch { } });
+            menu.Items.Add(L.T("Definições…", "Settings…"), null, delegate { OpenSettings(); });
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(L.T("Desinstalar…", "Uninstall…"), null, delegate { Uninstall(); });
             menu.Items.Add(L.T("Sair", "Quit"), null, delegate { Quit(); });
@@ -1003,6 +1176,35 @@ namespace ClaudeNotifier
             try { if (IsHandleCreated && !IsDisposed) BeginInvoke(a); } catch { }
         }
 
+        SettingsForm settingsForm;
+        public void OpenSettings()
+        {
+            if (settingsForm != null && !settingsForm.IsDisposed) { settingsForm.Activate(); return; }
+            settingsForm = new SettingsForm(this);
+            settingsForm.Show();
+        }
+
+        // the settings window changed Cfg: save it and apply it here without waiting for the file watcher
+        public void ConfigChanged()
+        {
+            Cfg.Save();
+            try { cfgStamp = File.GetLastWriteTimeUtc(Config.FilePath); } catch { }
+            L.Set(Cfg.Language); ApplyTheme(); SyncMenu(); tray.Visible = Cfg.TrayIcon;
+            Startup.Apply(Cfg.StartWithWindows);
+            view = BuildView(FocusSession()); Retarget(); Kick(); Render();
+        }
+
+        public void RequestUninstall() { Uninstall(); }
+
+        public void SettingsShot(string file)
+        {
+            OpenSettings();
+            var f = settingsForm;
+            var b = new Bitmap(f.Width, f.Height);
+            f.DrawToBitmap(b, new Rectangle(0, 0, f.Width, f.Height));
+            b.Save(file, ImageFormat.Png); b.Dispose();
+        }
+
         void Uninstall()
         {
             var r = MessageBox.Show(L.T("Remover o Claude Notifier?\n\n• tira os hooks do ~/.claude/settings.json\n• tira o arranque com o Windows e os atalhos (ambiente de trabalho e menu Iniciar)\n• fecha a app\n\nOs ficheiros em " + Program.BaseDir + " ficam, podes apagá-los depois.",
@@ -1059,6 +1261,7 @@ namespace ClaudeNotifier
             if (cwd.Length > 0) s.Project = Path.GetFileName(cwd);
             string tpath = U.Str(d, "transcript_path");
             if (tpath.Length > 0) s.TranscriptPath = tpath;
+            if (U.Str(d, "agent").Length > 0) s.Agent = U.Str(d, "agent");
             long now = U.Wall();
             // something that needs you in another conversation wins over the one you were browsing
             if (pick != null && pick != s.Id && (evt == "ask" || evt == "notify" || evt == "stop" || evt == "stopfail")) pick = null;
@@ -1081,9 +1284,11 @@ namespace ClaudeNotifier
                     if (s.WorkStart == 0) s.WorkStart = now;
                     Progress.Apply(s, tn, U.Obj(d, "tool_input"));
                     s.Detail = Activity.Describe(tn, U.Obj(d, "tool_input"));
+                    if (s.Agent == "antigravity" && tn == "run_command") { s.PendingCmd = s.Detail; s.PendingSince = now; }
                     break;
                 }
                 case "tool":
+                    s.PendingSince = 0;
                     if (s.State != "working") { s.State = "working"; s.Ask = ""; s.Actions.Clear(); s.Dismissed = false; s.Ts = now; }
                     s.Detail = Activity.Describe(U.Str(d, "tool_name"), U.Obj(d, "tool_input"));
                     if (U.Str(d, "hook_event_name") == "PostToolUseFailure") s.Detail += L.T(" (falhou)", " (failed)");
@@ -1119,7 +1324,7 @@ namespace ClaudeNotifier
                     break;
                 }
                 case "stop":
-                    s.State = "done"; s.Dismissed = false; s.Ts = now; s.Detail = "";
+                    s.State = "done"; s.Dismissed = false; s.Ts = now; s.Detail = ""; s.PendingSince = 0;
                     if (parsed != null) { s.Message = parsed.Message; s.Ask = parsed.Ask; s.Actions = parsed.Actions; }
                     PassPerms(s.Id);
                     break;
@@ -1152,6 +1357,7 @@ namespace ClaudeNotifier
         public void AddPerm(PermReq r)
         {
             var s = Get(r.SessionId);
+            s.Agent = r.Agent;
             if (pick != null && pick != s.Id) pick = null;
             if (r.Project.Length > 0) s.Project = r.Project;
             perms.Add(r);
@@ -1215,7 +1421,7 @@ namespace ClaudeNotifier
         {
             switch (st)
             {
-                case "working": return Orange;
+                case "working": return Accent;
                 case "input": return Amber;
                 case "permission": return Blue;
                 case "done": return Green;
@@ -1231,7 +1437,7 @@ namespace ClaudeNotifier
             if (f != null)
             {
                 v.Project = f.Project;
-                v.SessionId = f.Id;
+                v.SessionId = f.Id; v.Agent = f.Agent;
                 v.Time = TimeText(f);
                 foreach (var s in sessions.Values) if (s != f && Priority(s) >= 2) v.Others++;
                 var al = ActiveList();
@@ -1257,7 +1463,7 @@ namespace ClaudeNotifier
                     v.Title = L.T("Precisa de ti", "Needs you");
                     v.Body = f.Message; v.Ask = f.Ask;
                     foreach (var a in f.Actions) v.Buttons.Add(new Btn { Label = a, Action = "reply:" + a, Primary = v.Buttons.Count == 0 });
-                    v.Buttons.Add(new Btn { Label = L.T("Abrir Claude", "Open Claude"), Action = "open", Primary = v.Buttons.Count == 0 });
+                    v.Buttons.Add(new Btn { Label = f.Agent == "antigravity" ? L.T("Abrir Antigravity", "Open Antigravity") : L.T("Abrir Claude", "Open Claude"), Action = "open", Primary = v.Buttons.Count == 0 });
                     v.Closable = true; v.CanReply = true;
                     break;
                 case "done":
@@ -1386,6 +1592,7 @@ namespace ClaudeNotifier
         {
             long now = U.Ms();
             Sess f = FocusSession();
+            curAgent = f != null ? f.Agent : "claude";
             View nv = BuildView(f);
             Color nc = StateColor(nv.State);
             if (nc.ToArgb() != colTo.ToArgb())
@@ -1532,6 +1739,12 @@ namespace ClaudeNotifier
         void Housekeeping()
         {
             long now = U.Ms();
+            if (Cfg.ShowSettingsOnStart)
+            {
+                Cfg.ShowSettingsOnStart = false; Cfg.Save();
+                try { cfgStamp = File.GetLastWriteTimeUtc(Config.FilePath); } catch { }
+                OpenSettings();
+            }
             if (expanded && collapseAt > 0 && now >= collapseAt && !hover && !Cfg.Pinned) Collapse();
             // reload configuration edited by hand
             try
@@ -1561,6 +1774,17 @@ namespace ClaudeNotifier
                 if (!dnd) { lastNotifyKey = null; ModelChanged(); }
                 Kick();
             }
+
+            // Antigravity has no "needs approval" event: a terminal command that has not started after
+            // a while is most likely waiting for you in Antigravity
+            long wnow = U.Wall();
+            foreach (var se in sessions.Values)
+                if (se.Agent == "antigravity" && se.PendingSince > 0 && se.State == "working" && wnow - se.PendingSince > 10000 && !HasPerm(se.Id))
+                {
+                    se.PendingSince = 0; se.State = "input"; se.Dismissed = false; se.Ts = wnow; se.Ask = ""; se.Actions.Clear();
+                    se.Message = L.T("Pode estar à espera da tua aprovação no Antigravity: ", "May be waiting for your approval in Antigravity: ") + se.PendingCmd;
+                    ModelChanged();
+                }
 
             // focus can move with time alone (an old "done" gives way to a session that is still working)
             var ff = FocusSession();
@@ -1907,12 +2131,12 @@ namespace ClaudeNotifier
             }
         }
 
-        void DrawLogo(Graphics g, float cx, float cy, float r, Color c, float width) { Logo.Draw(g, cx, cy, r, c, width, Cfg.Logo); }
+        void DrawLogo(Graphics g, float cx, float cy, float r, Color c, float width) { Logo.Draw(g, cx, cy, r, c, width, curAgent == "antigravity" ? "orbit" : Cfg.Logo); }
 
         void DrawMini(Graphics g, RectangleF shape, float a, Color sc, long now)
         {
             float cx = shape.X + shape.Width / 2, cy = shape.Y + shape.Height / 2;
-            DrawLogo(g, cx, cy, P(7), A(Orange, a), P(1.9f));
+            DrawLogo(g, cx, cy, P(7), A(Accent, a), P(1.9f));
             string st = view.State;
             if (st == "idle") return;
             float rr = MINI / 2 - P(2.6f);
@@ -1993,7 +2217,7 @@ namespace ClaudeNotifier
             // header: app icon + CLAUDE · project
             var ic = new RectangleF(pad, P(13), P(18), P(18));
             using (var ip = RR(ic, P(5)))
-            using (var ib = new SolidBrush(A(Orange, a)))
+            using (var ib = new SolidBrush(A(Accent, a)))
                 g.FillPath(ib, ip);
             DrawLogo(g, ic.X + ic.Width / 2, ic.Y + ic.Height / 2, P(5.2f), A(Color.White, a), P(1.35f));
 
@@ -2029,7 +2253,7 @@ namespace ClaudeNotifier
             using (var b = new SolidBrush(A(Fg2, a)))
             {
                 g.DrawString(v.Time, fHead, b, new RectangleF(right - tw, P(13), tw + P(2), P(18)), sfLine);
-                string head = "CLAUDE" + (v.Project.Length > 0 ? "  ·  " + v.Project : "");
+                string head = (v.Agent == "antigravity" ? "ANTIGRAVITY" : "CLAUDE") + (v.Project.Length > 0 ? "  ·  " + v.Project : "");
                 g.DrawString(head, fHead, b, new RectangleF(pad + P(26), P(13), right - tw - pad - P(32), P(18)), sfLine);
             }
             if (!v.ChevR.IsEmpty)
@@ -2085,7 +2309,7 @@ namespace ClaudeNotifier
                 if (v.Progress > 0.001f)
                 {
                     var fill = new RectangleF(bar.X, bar.Y, Math.Max(bar.Height, bar.Width * v.Progress), bar.Height);
-                    using (var fp = RR(fill, fill.Height / 2)) using (var fb = new SolidBrush(A(Orange, a))) g.FillPath(fb, fp);
+                    using (var fp = RR(fill, fill.Height / 2)) using (var fb = new SolidBrush(A(Accent, a))) g.FillPath(fb, fp);
                 }
             }
             if (!v.InputR.IsEmpty)
@@ -2093,7 +2317,7 @@ namespace ClaudeNotifier
                 using (var ip = RR(v.InputR, v.InputR.Height / 2))
                 {
                     using (var ib = new SolidBrush(A(FieldC, a))) g.FillPath(ib, ip);
-                    using (var pen = new Pen(A(Orange, a * 0.7f), P(1))) g.DrawPath(pen, ip);
+                    using (var pen = new Pen(A(Accent, a * 0.7f), P(1))) g.DrawPath(pen, ip);
                 }
                 using (var hb = new SolidBrush(A(Fg2, a)))
                 {
@@ -2106,8 +2330,8 @@ namespace ClaudeNotifier
             foreach (var bt in v.Buttons)
             {
                 bool hov = hoverAction == bt.Action && v == view;
-                Color fill = bt.Primary ? (v.State == "permission" ? Blue : StateColor(v.State) == Gray ? Orange : StateColor(v.State)) : BtnC;
-                if (bt.Primary && v.State == "done") fill = Orange;
+                Color fill = bt.Primary ? (v.State == "permission" ? Blue : StateColor(v.State) == Gray ? Accent : StateColor(v.State)) : BtnC;
+                if (bt.Primary && v.State == "done") fill = Accent;
                 if (hov) fill = bt.Primary ? Mix(fill, Color.White, 0.14f) : Mix(fill, light ? Color.Black : Color.White, 0.10f);
                 using (var bp = RR(bt.R, bt.R.Height / 2))
                 using (var bb = new SolidBrush(A(fill, a)))
@@ -2213,7 +2437,7 @@ namespace ClaudeNotifier
                 if (f != null) { f.Dismissed = true; if (f.State != "working") f.State = "idle"; }
                 Collapse(); ModelChanged(); return;
             }
-            if (action == "open") { FocusClaude(); return; }
+            if (action == "open") { if (f != null && f.Agent == "antigravity") FocusApp("Antigravity"); else FocusClaude(); return; }
             if (action == "prev" || action == "next")
             {
                 var l = ActiveList();
@@ -2241,6 +2465,13 @@ namespace ClaudeNotifier
         {
             if (string.IsNullOrEmpty(text)) return;
             try { Clipboard.SetText(text); } catch { }
+            if (f != null && f.Agent == "antigravity")
+            {
+                // no safe way to know which Antigravity conversation is open: copy and bring it to the front
+                FocusApp("Antigravity");
+                tray.ShowBalloonTip(3000, "Antigravity", L.T("Resposta copiada, cola com Ctrl+V: ", "Reply copied, paste with Ctrl+V: ") + text, ToolTipIcon.Info);
+                return;
+            }
             string want = "";
             if (f != null)
             {
@@ -2347,10 +2578,12 @@ namespace ClaudeNotifier
 
         static IntPtr claudeWnd;
 
-        static bool FocusClaude()
+        static bool FocusClaude() { return FocusApp("claude"); }
+
+        static bool FocusApp(string processName)
         {
             IntPtr h = IntPtr.Zero;
-            foreach (var p in Process.GetProcessesByName("claude"))
+            foreach (var p in Process.GetProcessesByName(processName))
             {
                 try { if (p.MainWindowHandle != IntPtr.Zero && N.IsWindowVisible(p.MainWindowHandle) && p.MainWindowTitle.Length > 0) { h = p.MainWindowHandle; break; } }
                 catch { }
@@ -2387,7 +2620,7 @@ namespace ClaudeNotifier
                     g.SmoothingMode = SmoothingMode.AntiAlias;
                     float u = sz / 16f;
                     using (var p = RR(new RectangleF(0.5f * u, 0.5f * u, 15 * u, 15 * u), 4 * u))
-                    using (var b = new SolidBrush(Orange)) g.FillPath(b, p);
+                    using (var b = new SolidBrush(Accent)) g.FillPath(b, p);
                     DrawLogo(g, 8 * u, 8 * u, 4.6f * u, Color.White, 1.3f * u);
                     if (view.State != "idle")
                     {
@@ -2422,6 +2655,19 @@ namespace ClaudeNotifier
                         g.DrawLine(pen, cx - dx, cy - dy, cx + dx, cy + dy);
                     }
                 }
+                return;
+            }
+            if (style == "orbit")
+            {
+                // a dot floating above an arch: "anti-gravity", in the app's own drawing
+                using (var pen = new Pen(c, width))
+                {
+                    pen.StartCap = LineCap.Round; pen.EndCap = LineCap.Round;
+                    float ar = r * 0.95f;
+                    g.DrawArc(pen, cx - ar, cy - ar * 0.35f, ar * 2, ar * 2, 200, 140);
+                }
+                float dr2 = r * 0.32f;
+                using (var b = new SolidBrush(c)) g.FillEllipse(b, cx - dr2, cy - r * 0.62f - dr2, dr2 * 2, dr2 * 2);
                 return;
             }
             float w = r * 2f, h = r * 1.05f;
@@ -2590,6 +2836,304 @@ namespace ClaudeNotifier
         }
     }
 
+    // ================================================================ settings window
+    class SettingsForm : Form
+    {
+        readonly Island isl;
+        readonly float S;
+        static readonly Color Bg = Color.FromArgb(24, 24, 27), Card = Color.FromArgb(36, 36, 40);
+        static readonly Color Fg = Color.FromArgb(240, 240, 244), Dim = Color.FromArgb(150, 150, 160);
+        static readonly Color Orange = Color.FromArgb(217, 119, 87), Violet = Color.FromArgb(124, 131, 255), Green = Color.FromArgb(52, 199, 89);
+        readonly Font fH1, fSec, fRow, fSub;
+        readonly Panel body;
+        Label usingLbl;
+        int y;
+
+        Config C { get { return isl.Cfg; } }
+        int P(float v) { return (int)Math.Round(v * S); }
+
+        public SettingsForm(Island island)
+        {
+            isl = island;
+            using (var g = Graphics.FromHwnd(IntPtr.Zero)) S = g.DpiX / 96f;
+            Text = L.T("Definições", "Settings") + " — Claude Notifier";
+            FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false; MinimizeBox = true;
+            StartPosition = FormStartPosition.CenterScreen; ShowInTaskbar = true;
+            BackColor = Bg; ForeColor = Fg;
+            ClientSize = new Size(P(460), P(640));
+            try { Icon = Icon.ExtractAssociatedIcon(Startup.IconPath); } catch { }
+            fH1 = Fonts.Semibold(P(20), true); fSec = Fonts.Semibold(P(11), false);
+            fRow = Fonts.Regular(P(13)); fSub = Fonts.Regular(P(11));
+
+            body = new Panel(); body.Dock = DockStyle.Fill; body.AutoScroll = true; body.BackColor = Bg;
+            Controls.Add(body);
+            Build();
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            int on = 1; try { N.DwmSetWindowAttribute(Handle, 20, ref on, 4); } catch { }      // dark title bar
+            int round = 2; try { N.DwmSetWindowAttribute(Handle, 33, ref round, 4); } catch { } // rounded corners (Windows 11)
+        }
+
+        // ------------------------------------------------------------ layout
+        void Build()
+        {
+            body.SuspendLayout();
+            int scroll = body.VerticalScroll.Value;
+            body.AutoScrollPosition = new Point(0, 0);
+            body.Controls.Clear();
+            y = P(22);
+            var h1 = Lbl(L.T("Definições", "Settings"), fH1, Fg); h1.Location = new Point(P(24), y); y += P(36);
+            usingLbl = Lbl("", fSub, Dim); usingLbl.Location = new Point(P(24), y); y += P(28);
+            UpdateUsing();
+
+            Section(L.T("AGENTES", "AGENTS"));
+            bool claudeHere = Directory.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude"));
+            AgentRow("Claude Code", Orange, claudeHere, C.AgentClaude, delegate (bool v) { C.AgentClaude = v; ApplyAgents(); });
+            AgentRow("Antigravity", Violet, Antigravity.Installed(), C.AgentAntigravity, delegate (bool v) { C.AgentAntigravity = v; ApplyAgents(); });
+            Toggle(L.T("Aprovar comandos do Antigravity aqui", "Approve Antigravity commands here"),
+                L.T("Cada comando de terminal espera por Autorizar/Rejeitar.", "Every terminal command waits for Allow/Deny."),
+                C.AntigravityApproveCommands, delegate (bool v) { C.AntigravityApproveCommands = v; ApplyAgents(); }, true);
+            Note(L.T("As conversas que já estavam abertas só ficam ligadas depois de as reabrires.", "Conversations that were already open connect after you reopen them."));
+
+            Section(L.T("NOTIFICAÇÕES", "NOTIFICATIONS"));
+            Toggle(L.T("Terminou", "Finished"), null, C.NotifyDone, delegate (bool v) { C.NotifyDone = v; isl.ConfigChanged(); }, false);
+            Toggle(L.T("Precisa de ti", "Needs you"), null, C.NotifyInput, delegate (bool v) { C.NotifyInput = v; isl.ConfigChanged(); }, false);
+            Toggle(L.T("Pedidos de autorização", "Permission requests"), null, C.NotifyPermission, delegate (bool v) { C.NotifyPermission = v; isl.ConfigChanged(); }, false);
+            Toggle(L.T("Erros", "Errors"), null, C.NotifyError, delegate (bool v) { C.NotifyError = v; isl.ConfigChanged(); }, false);
+            Toggle(L.T("Não incomodar em ecrã inteiro", "Do not disturb in full screen"), L.T("Jogos, vídeos e apresentações.", "Games, videos and presentations."), C.QuietFullscreen, delegate (bool v) { C.QuietFullscreen = v; isl.ConfigChanged(); }, false);
+            Choice(L.T("Volume do som", "Sound volume"), new[] { L.T("Sem som", "Mute"), "10%", "18%", "30%", "50%" }, new object[] { 0, 10, 18, 30, 50 },
+                C.Sounds ? (object)C.SoundVolume : 0, delegate (object o) { int v = (int)o; C.SoundVolume = v; C.Sounds = v > 0; isl.ConfigChanged(); if (v > 0) Chime.Play(v, "done"); });
+
+            Section(L.T("APARÊNCIA", "APPEARANCE"));
+            Toggle(L.T("Mostrar a bola no ecrã", "Show the ball on screen"), null, C.ShowIsland, delegate (bool v) { C.ShowIsland = v; isl.ConfigChanged(); }, false);
+            Toggle(L.T("Ícone junto ao relógio", "Icon next to the clock"), null, C.TrayIcon, delegate (bool v) { C.TrayIcon = v; isl.ConfigChanged(); }, false);
+            Choice(L.T("Transparência", "Transparency"), new[] { L.T("Pouca", "Low"), L.T("Média", "Medium"), L.T("Muita", "High") }, new object[] { 82, 66, 50 },
+                C.GlassTint, delegate (object o) { C.GlassTint = (int)o; isl.ConfigChanged(); });
+            Choice(L.T("Símbolo do Claude", "Claude symbol"), new[] { L.T("Pílula", "Pill"), L.T("Estrela", "Spark") }, new object[] { "island", "spark" },
+                C.Logo, delegate (object o) { C.Logo = (string)o; isl.ConfigChanged(); });
+            Choice(L.T("Idioma", "Language"), new[] { L.T("Automático", "Automatic"), "Português", "English" }, new object[] { "auto", "pt", "en" },
+                C.Language, delegate (object o) { C.Language = (string)o; isl.ConfigChanged(); Text = L.T("Definições", "Settings") + " — Claude Notifier"; BeginInvoke((Action)Build); });
+
+            Section(L.T("GERAL", "GENERAL"));
+            Toggle(L.T("Iniciar com o Windows", "Start with Windows"), null, C.StartWithWindows, delegate (bool v) { C.StartWithWindows = v; isl.ConfigChanged(); }, false);
+            Toggle(L.T("Manter o cartão aberto", "Keep the card open"), null, C.Pinned, delegate (bool v) { C.Pinned = v; isl.ConfigChanged(); }, false);
+            Toggle(L.T("Enviar respostas automaticamente", "Send replies automatically"), L.T("Só quando a conversa certa está aberta no Claude.", "Only when the right conversation is open in Claude."), C.AutoSend, delegate (bool v) { C.AutoSend = v; isl.ConfigChanged(); }, false);
+
+            y += P(14);
+            var adv = LinkBtn(L.T("Ficheiro de configuração avançado", "Advanced configuration file"), Dim);
+            adv.Location = new Point(P(24), y);
+            adv.Click += delegate { try { Process.Start("notepad.exe", "\"" + Config.FilePath + "\""); } catch { } };
+            var un = LinkBtn(L.T("Desinstalar…", "Uninstall…"), Color.FromArgb(255, 105, 97));
+            un.Location = new Point(P(436) - un.PreferredSize.Width, y);
+            un.Click += delegate { Close(); isl.RequestUninstall(); };
+            y += P(40);
+            var pad = new Panel(); pad.Location = new Point(0, y); pad.Size = new Size(1, P(4)); body.Controls.Add(pad);
+            body.ResumeLayout();
+            body.AutoScrollPosition = new Point(0, scroll);
+        }
+
+        void UpdateUsing()
+        {
+            var on = new List<string>();
+            if (C.AgentClaude) on.Add("Claude Code");
+            if (C.AgentAntigravity) on.Add("Antigravity");
+            usingLbl.Text = on.Count == 0 ? L.T("Nenhum agente ligado.", "No agent connected.") : L.T("A usar: ", "Using: ") + string.Join("  ·  ", on.ToArray());
+        }
+
+        void ApplyAgents()
+        {
+            isl.ConfigChanged();
+            try { Installer.ApplyAgents(C); }
+            catch (Exception ex) { MessageBox.Show(this, ex.Message, "Claude Notifier", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+            UpdateUsing();
+        }
+
+        // ------------------------------------------------------------ building blocks
+        Label Lbl(string t, Font f, Color c)
+        {
+            var l = new Label(); l.Text = t; l.Font = f; l.ForeColor = c; l.BackColor = Color.Transparent; l.AutoSize = true;
+            body.Controls.Add(l); return l;
+        }
+
+        Label LinkBtn(string t, Color c)
+        {
+            var l = Lbl(t, fSub, c); l.Cursor = Cursors.Hand;
+            var under = new Font(fSub, FontStyle.Underline);
+            l.MouseEnter += delegate { l.Font = under; };
+            l.MouseLeave += delegate { l.Font = fSub; };
+            return l;
+        }
+
+        void Section(string t)
+        {
+            y += P(10);
+            var l = Lbl(t, fSec, Dim); l.Location = new Point(P(26), y);
+            y += P(24);
+        }
+
+        void Note(string t)
+        {
+            var l = Lbl(t, fSub, Dim); l.AutoSize = false; l.Size = new Size(P(400), P(32)); l.Location = new Point(P(28), y);
+            y += P(36);
+        }
+
+        Panel Row(int h)
+        {
+            var p = new RowPanel(); p.BackColor = Card; p.Location = new Point(P(20), y); p.Size = new Size(P(420), h);
+            body.Controls.Add(p); y += h + P(6);
+            return p;
+        }
+
+        Label RowText(Panel p, string t, Font f, Color c, int x, int yy)
+        {
+            var l = new Label(); l.Text = t; l.Font = f; l.ForeColor = c; l.AutoSize = true; l.BackColor = Card;
+            l.Location = new Point(x, yy); p.Controls.Add(l); return l;
+        }
+
+        void Toggle(string title, string sub, bool value, Action<bool> set, bool indent)
+        {
+            var p = Row(sub == null ? P(44) : P(58));
+            int x = indent ? P(30) : P(16);
+            RowText(p, title, fRow, Fg, x, sub == null ? P(12) : P(9));
+            if (sub != null) RowText(p, sub, fSub, Dim, x, P(32));
+            var sw = new Switch(S, Card); sw.On = value; sw.Location = new Point(p.Width - P(58), (p.Height - P(24)) / 2);
+            sw.Changed += delegate { set(sw.On); };
+            p.Controls.Add(sw);
+        }
+
+        void AgentRow(string name, Color accent, bool installed, bool value, Action<bool> set)
+        {
+            var p = Row(P(58));
+            var dot = new Dot(accent, Card); dot.Location = new Point(P(16), P(21)); dot.Size = new Size(P(14), P(14)); p.Controls.Add(dot);
+            RowText(p, name, fRow, Fg, P(40), P(9));
+            RowText(p, installed ? L.T("Encontrado neste PC", "Found on this PC") : L.T("Não encontrado neste PC", "Not found on this PC"),
+                fSub, installed ? Green : Dim, P(40), P(32));
+            var sw = new Switch(S, Card); sw.On = value; sw.Accent = accent; sw.Location = new Point(p.Width - P(58), P(17));
+            sw.Changed += delegate { set(sw.On); };
+            p.Controls.Add(sw);
+        }
+
+        void Choice(string title, string[] labels, object[] values, object current, Action<object> set)
+        {
+            var p = Row(P(78));
+            RowText(p, title, fRow, Fg, P(16), P(10));
+            int idx = 0;
+            for (int i = 0; i < values.Length; i++) if (values[i].Equals(current)) idx = i;
+            var seg = new Segmented(S, labels, fSub, Card); seg.Index = idx;
+            seg.Location = new Point(P(14), P(38)); seg.Size = new Size(p.Width - P(28), P(30));
+            seg.Changed += delegate { set(values[seg.Index]); };
+            p.Controls.Add(seg);
+        }
+
+        // ------------------------------------------------------------ controls
+        class RowPanel : Panel
+        {
+            public RowPanel() { DoubleBuffered = true; }
+            protected override void OnResize(EventArgs e)
+            {
+                base.OnResize(e);
+                int r = Math.Max(8, Math.Min(14, Height / 4));
+                using (var gp = new GraphicsPath())
+                {
+                    gp.AddArc(0, 0, r * 2, r * 2, 180, 90); gp.AddArc(Width - r * 2, 0, r * 2, r * 2, 270, 90);
+                    gp.AddArc(Width - r * 2, Height - r * 2, r * 2, r * 2, 0, 90); gp.AddArc(0, Height - r * 2, r * 2, r * 2, 90, 90);
+                    gp.CloseFigure();
+                    Region = new Region(gp);
+                }
+            }
+        }
+
+        class Dot : Control
+        {
+            readonly Color c;
+            public Dot(Color c, Color bg) { this.c = c; DoubleBuffered = true; BackColor = bg; }
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                using (var b = new SolidBrush(c)) e.Graphics.FillEllipse(b, 1, 1, Width - 3, Height - 3);
+            }
+        }
+
+        class Switch : Control
+        {
+            public bool On; public Color Accent = Color.FromArgb(52, 199, 89);
+            public event EventHandler Changed;
+            float t = -1;   // 0 off .. 1 on (animated)
+            readonly System.Windows.Forms.Timer tm = new System.Windows.Forms.Timer();
+            public Switch(float s, Color bg)
+            {
+                DoubleBuffered = true; BackColor = bg;
+                Size = new Size((int)(44 * s), (int)(24 * s)); Cursor = Cursors.Hand;
+                tm.Interval = 15;
+                tm.Tick += delegate
+                {
+                    float goal = On ? 1 : 0; t += (goal - t) * 0.35f;
+                    if (Math.Abs(goal - t) < 0.01f) { t = goal; tm.Stop(); }
+                    Invalidate();
+                };
+            }
+            protected override void Dispose(bool disposing) { if (disposing) tm.Dispose(); base.Dispose(disposing); }
+            protected override void OnClick(EventArgs e) { On = !On; tm.Start(); if (Changed != null) Changed(this, EventArgs.Empty); }
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                if (t < 0) t = On ? 1 : 0;
+                var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
+                float w = Width - 1, h = Height - 1;
+                Color off = Color.FromArgb(72, 72, 80);
+                Color c = Color.FromArgb((int)(off.R + (Accent.R - off.R) * t), (int)(off.G + (Accent.G - off.G) * t), (int)(off.B + (Accent.B - off.B) * t));
+                using (var gp = new GraphicsPath())
+                {
+                    gp.AddArc(0, 0, h, h, 90, 180); gp.AddArc(w - h, 0, h, h, 270, 180); gp.CloseFigure();
+                    using (var b = new SolidBrush(c)) g.FillPath(b, gp);
+                }
+                float d = h - 4, x = 2 + (w - h) * t;
+                using (var b = new SolidBrush(Color.White)) g.FillEllipse(b, x, 2, d, d);
+            }
+        }
+
+        class Segmented : Control
+        {
+            readonly string[] items; readonly Font f; readonly float s;
+            public int Index; public event EventHandler Changed;
+            public Segmented(float s, string[] items, Font f, Color bg)
+            {
+                this.s = s; this.items = items; this.f = f;
+                DoubleBuffered = true; BackColor = bg; Cursor = Cursors.Hand;
+            }
+            protected override void OnMouseClick(MouseEventArgs e)
+            {
+                int i = Math.Max(0, Math.Min(items.Length - 1, e.X * items.Length / Math.Max(1, Width)));
+                if (i != Index) { Index = i; Invalidate(); if (Changed != null) Changed(this, EventArgs.Empty); }
+            }
+            static GraphicsPath Pill(RectangleF r, float rad)
+            {
+                var gp = new GraphicsPath(); float d = rad * 2;
+                gp.AddArc(r.X, r.Y, d, d, 180, 90); gp.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+                gp.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90); gp.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+                gp.CloseFigure(); return gp;
+            }
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                var all = new RectangleF(0, 0, Width - 1, Height - 1);
+                using (var gp = Pill(all, 7 * s)) using (var b = new SolidBrush(Color.FromArgb(24, 24, 27))) g.FillPath(b, gp);
+                float w = all.Width / items.Length;
+                var sel = new RectangleF(w * Index + 2, 2, w - 4, all.Height - 4);
+                using (var gp = Pill(sel, 6 * s)) using (var b = new SolidBrush(Color.FromArgb(70, 70, 78))) g.FillPath(b, gp);
+                using (var sf = new StringFormat())
+                {
+                    sf.Alignment = StringAlignment.Center; sf.LineAlignment = StringAlignment.Center;
+                    for (int i = 0; i < items.Length; i++)
+                        using (var b = new SolidBrush(i == Index ? Color.White : Color.FromArgb(170, 170, 180)))
+                            g.DrawString(items[i], f, b, new RectangleF(w * i, 0, w, all.Height), sf);
+                }
+            }
+        }
+    }
+
     // ================================================================ sound: short, soft, original two-note chime
     static class Chime
     {
@@ -2651,8 +3195,33 @@ namespace ClaudeNotifier
         public static string Install(string baseDir)
         {
             Program.BaseDir = baseDir;
+            bool fresh = !File.Exists(Config.FilePath);
             var cfg = Config.Load();
-            string sp = Path.Combine(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude"), "settings.json");
+            if (fresh)
+            {
+                // first install: preselect the agents found on this PC and open the settings window to confirm
+                cfg.AgentAntigravity = Antigravity.Installed();
+                cfg.ShowSettingsOnStart = true;
+                cfg.Save();
+            }
+            ApplyAgents(cfg);
+            Startup.WriteIcon(Startup.IconPath);
+            Startup.Apply(cfg.StartWithWindows);
+            Startup.Make(Startup.DesktopLink, "-Show");
+            Startup.Make(Startup.StartMenuLink, "-Show");   // findable by typing the name in Windows search
+            return SettingsPath;
+        }
+
+        public static void ApplyAgents(Config cfg)
+        {
+            try { SetClaude(cfg.AgentClaude, cfg); } catch (Exception ex) { U.Log("claude hooks: " + ex.Message); }
+            try { SetAntigravity(cfg.AgentAntigravity, cfg); } catch (Exception ex) { U.Log("antigravity hooks: " + ex.Message); }
+        }
+
+        // ---------------------------------------------------------------- Claude Code: ~/.claude/settings.json
+        public static void SetClaude(bool on, Config cfg)
+        {
+            string sp = SettingsPath;
             var js = U.Js();
             Dictionary<string, object> root = new Dictionary<string, object>();
             if (File.Exists(sp))
@@ -2661,36 +3230,110 @@ namespace ClaudeNotifier
                 if (!File.Exists(bak)) File.Copy(sp, bak);
                 root = js.Deserialize<Dictionary<string, object>>(File.ReadAllText(sp, Encoding.UTF8)) ?? root;
             }
+            else if (!on) return;
             var hooks = U.Obj(root, "hooks");
             if (hooks == null) { hooks = new Dictionary<string, object>(); root["hooks"] = hooks; }
 
             RemoveOurs(hooks, cfg);
-            string bd = baseDir.Replace('\\', '/');
-            string ps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe").Replace('\\', '/');
-            var launch = new Dictionary<string, object>();
-            launch["type"] = "command";
-            launch["command"] = "\"" + ps + "\" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + bd + "/ClaudeNotifier.ps1\"";
-            launch["async"] = true;
-            launch["timeout"] = 30;
-            Add(hooks, "SessionStart", null, launch);
-            Add(hooks, "SessionStart", null, Http(cfg, "start", 5));
-            Add(hooks, "UserPromptSubmit", null, Http(cfg, "prompt", 5));
-            Add(hooks, "PreToolUse", "AskUserQuestion|ExitPlanMode", Http(cfg, "ask", 5));
-            Add(hooks, "PreToolUse", "*", Http(cfg, "pre", 3));
-            Add(hooks, "PermissionRequest", "*", Http(cfg, "permission", cfg.PermissionTimeoutSec + 15));
-            Add(hooks, "PostToolUse", "*", Http(cfg, "tool", 5));
-            Add(hooks, "PostToolUseFailure", "*", Http(cfg, "tool", 5));
-            Add(hooks, "Notification", null, Http(cfg, "notify", 5));
-            Add(hooks, "Stop", null, Http(cfg, "stop", 10));
-            Add(hooks, "StopFailure", null, Http(cfg, "stopfail", 5));
-            Add(hooks, "SessionEnd", null, Http(cfg, "end", 5));
-
+            if (on)
+            {
+                var launch = new Dictionary<string, object>();
+                launch["type"] = "command";
+                launch["command"] = LauncherCommand();
+                launch["async"] = true;
+                launch["timeout"] = 30;
+                Add(hooks, "SessionStart", null, launch);
+                Add(hooks, "SessionStart", null, Http(cfg, "start", 5));
+                Add(hooks, "UserPromptSubmit", null, Http(cfg, "prompt", 5));
+                Add(hooks, "PreToolUse", "AskUserQuestion|ExitPlanMode", Http(cfg, "ask", 5));
+                Add(hooks, "PreToolUse", "*", Http(cfg, "pre", 3));
+                Add(hooks, "PermissionRequest", "*", Http(cfg, "permission", cfg.PermissionTimeoutSec + 15));
+                Add(hooks, "PostToolUse", "*", Http(cfg, "tool", 5));
+                Add(hooks, "PostToolUseFailure", "*", Http(cfg, "tool", 5));
+                Add(hooks, "Notification", null, Http(cfg, "notify", 5));
+                Add(hooks, "Stop", null, Http(cfg, "stop", 10));
+                Add(hooks, "StopFailure", null, Http(cfg, "stopfail", 5));
+                Add(hooks, "SessionEnd", null, Http(cfg, "end", 5));
+            }
+            if (hooks.Count == 0) root.Remove("hooks");
             File.WriteAllText(sp, U.Pretty(root), new UTF8Encoding(false));
-            Startup.WriteIcon(Startup.IconPath);
-            Startup.Apply(cfg.StartWithWindows);
-            Startup.Make(Startup.DesktopLink, "-Show");
-            Startup.Make(Startup.StartMenuLink, "-Show");   // findable by typing the name in Windows search
-            return sp;
+        }
+
+        static string LauncherCommand()
+        {
+            string bd = Program.BaseDir.Replace('\\', '/');
+            string ps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe").Replace('\\', '/');
+            return "\"" + ps + "\" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + bd + "/ClaudeNotifier.ps1\"";
+        }
+
+        // ---------------------------------------------------------------- Antigravity: ~/.gemini/config/hooks.json
+        // Antigravity hooks are commands run by cmd.exe with the event JSON on stdin; curl (part of Windows)
+        // forwards it to the notifier and prints the answer (the PreToolUse decision) on stdout.
+        public static string AntigravityHooksPath
+        {
+            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), @".gemini\config\hooks.json"); }
+        }
+        const string AgKey = "claude-notifier";
+
+        public static void SetAntigravity(bool on, Config cfg)
+        {
+            string hp = AntigravityHooksPath;
+            var root = new Dictionary<string, object>();
+            if (File.Exists(hp))
+            {
+                string bak = hp + ".bak-notifier";
+                if (!File.Exists(bak)) File.Copy(hp, bak);
+                string txt = File.ReadAllText(hp, Encoding.UTF8);
+                if (txt.Trim().Length > 0)
+                    root = U.Js().Deserialize<Dictionary<string, object>>(txt);   // throws on a broken file: then we leave it alone
+                if (root == null) root = new Dictionary<string, object>();
+            }
+            else if (!on) return;
+            root.Remove(AgKey);
+            if (on)
+            {
+                var def = new Dictionary<string, object>();
+                def["SessionStart"] = new ArrayList { Cmd(AgLauncher(), 20), Cmd(Curl(cfg, "ag-start", 5), 8) };
+                def["PreInvocation"] = new ArrayList { Cmd(Curl(cfg, "ag-preinv", 5), 8) };
+                def["PreToolUse"] = new ArrayList { Group(Cmd(Curl(cfg, "ag-pre", cfg.PermissionTimeoutSec + 10), cfg.PermissionTimeoutSec + 15)) };
+                def["PostToolUse"] = new ArrayList { Group(Cmd(Curl(cfg, "ag-post", 5), 8)) };
+                def["Stop"] = new ArrayList { Cmd(Curl(cfg, "ag-stop", 8), 12) };
+                root[AgKey] = def;
+            }
+            Directory.CreateDirectory(Path.GetDirectoryName(hp));
+            File.WriteAllText(hp, U.Pretty(root), new UTF8Encoding(false));
+        }
+
+        static Dictionary<string, object> Cmd(string command, int timeout)
+        {
+            var h = new Dictionary<string, object>();
+            h["type"] = "command"; h["command"] = command; h["timeout"] = timeout;
+            return h;
+        }
+
+        static Dictionary<string, object> Group(Dictionary<string, object> hook)
+        {
+            var g = new Dictionary<string, object>();
+            g["matcher"] = "*"; g["hooks"] = new ArrayList { hook };
+            return g;
+        }
+
+        // cmd.exe /c drops the first and last quote when a command starts with one, so these never start with a quote
+        static string Q(string path) { return path.IndexOf(' ') >= 0 ? "\"" + path + "\"" : path; }
+
+        static string Curl(Config c, string evt, int maxSec)
+        {
+            string curl = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "curl.exe");
+            if (curl.IndexOf(' ') >= 0) curl = "curl.exe";
+            return curl + " -s -m " + maxSec + " -H \"Content-Type: application/json\" --data-binary @- http://127.0.0.1:" + c.Port + "/hook/" + evt + "?k=" + c.Token;
+        }
+
+        static string AgLauncher()
+        {
+            string ps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe");
+            if (ps.IndexOf(' ') >= 0) ps = "powershell.exe";
+            // prints {} so Antigravity reads a valid (empty) answer
+            return ps + " -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File " + Q(Path.Combine(Program.BaseDir, "ClaudeNotifier.ps1")) + " & echo {}";
         }
 
         static void RemoveOurs(Dictionary<string, object> hooks, Config cfg)
@@ -2722,18 +3365,8 @@ namespace ClaudeNotifier
         public static void Uninstall()
         {
             var cfg = Config.Load();
-            string sp = SettingsPath;
-            if (File.Exists(sp))
-            {
-                var root = U.Js().Deserialize<Dictionary<string, object>>(File.ReadAllText(sp, Encoding.UTF8));
-                var hooks = U.Obj(root, "hooks");
-                if (hooks != null)
-                {
-                    RemoveOurs(hooks, cfg);
-                    if (hooks.Count == 0) root.Remove("hooks");
-                    File.WriteAllText(sp, U.Pretty(root), new UTF8Encoding(false));
-                }
-            }
+            try { SetClaude(false, cfg); } catch (Exception ex) { U.Log("uninstall claude: " + ex.Message); }
+            try { SetAntigravity(false, cfg); } catch (Exception ex) { U.Log("uninstall antigravity: " + ex.Message); }
             Startup.Apply(false);
             try { if (File.Exists(Startup.DesktopLink)) File.Delete(Startup.DesktopLink); } catch { }
             try { if (File.Exists(Startup.StartMenuLink)) File.Delete(Startup.StartMenuLink); } catch { }
