@@ -2518,16 +2518,55 @@ namespace ClaudeNotifier
                 tray.ShowBalloonTip(3000, "Claude", L.T("Resposta copiada, cola com Ctrl+V: ", "Reply copied, paste with Ctrl+V: ") + text, ToolTipIcon.Info);
                 return;
             }
-            // the paste needs the Claude window in front for a moment; afterwards you are put back where you were
+            IntPtr hw = FindAppWindow("claude");
+            if (hw == IntPtr.Zero)
+            {
+                tray.ShowBalloonTip(3000, "Claude", L.T("Resposta copiada: ", "Reply copied: ") + text, ToolTipIcon.Info);
+                return;
+            }
+            claudeWnd = hw;
+            if (!SameConversation(WindowTitle(hw), want))
+            {
+                // another conversation is open: never type into it
+                tray.ShowBalloonTip(4000, "Claude", L.T("Abre a conversa “", "Open the conversation “") + want + L.T("” para enviar. A resposta está copiada.", "” to send it. The reply is copied."), ToolTipIcon.Info);
+                return;
+            }
+            if (!Cfg.AutoSend) { PasteInFront(text, want, false); return; }
+
+            // send in the background through the window's accessibility (UI Automation): the window stays where it is
+            var th = new Thread(delegate ()
+            {
+                string r = "fail";
+                try { r = BackgroundSend.Send(hw, text); } catch (Exception ex) { U.Log("uia send: " + ex.Message); }
+                Post(delegate
+                {
+                    if (r == "sent") return;
+                    if (r == "stuck") { tray.ShowBalloonTip(4000, "Claude", L.T("A resposta está escrita no Claude, falta enviar.", "The reply is typed in Claude, waiting to be sent."), ToolTipIcon.Info); return; }
+                    if (r == "draft") { tray.ShowBalloonTip(4000, "Claude", L.T("Já tens texto escrito no Claude, não o apaguei. A resposta está copiada.", "You already have text typed in Claude; it was left alone. The reply is copied."), ToolTipIcon.Info); return; }
+                    PasteInFront(text, want, true);   // fallback: the old way, then back to your window
+                });
+            });
+            th.IsBackground = true; th.SetApartmentState(ApartmentState.MTA); th.Start();
+        }
+
+        static bool SameConversation(string windowTitle, string want)
+        {
+            int dash = windowTitle.LastIndexOf(" — ", StringComparison.Ordinal);
+            string open = (dash > 0 ? windowTitle.Substring(0, dash) : windowTitle).Trim();
+            return want.Length > 0 && open.Length > 0 && (open == want || open.StartsWith(want) || (open.Length >= 12 && want.StartsWith(open)));
+        }
+
+        // Brings Claude to the front for a moment, pastes, presses Enter, and puts you back where you were.
+        void PasteInFront(string text, string want, bool send)
+        {
             IntPtr back = N.GetForegroundWindow();
-            bool wasMin = false;
             if (!FocusClaude())
             {
                 tray.ShowBalloonTip(3000, "Claude", L.T("Resposta copiada: ", "Reply copied: ") + text, ToolTipIcon.Info);
                 return;
             }
             if (back == claudeWnd) back = IntPtr.Zero;
-            wasMin = lastFocusWasMin;
+            bool wasMin = lastFocusWasMin;
             Action goBack = delegate
             {
                 if (back == IntPtr.Zero || !N.IsWindowVisible(back)) return;
@@ -2538,25 +2577,15 @@ namespace ClaudeNotifier
             tm.Tick += delegate
             {
                 tm.Stop(); tm.Dispose();
-                if (N.GetForegroundWindow() != claudeWnd)
+                if (N.GetForegroundWindow() != claudeWnd || !SameConversation(WindowTitle(claudeWnd), want))
                 {
-                    tray.ShowBalloonTip(3000, "Claude", L.T("Resposta copiada, cola com Ctrl+V: ", "Reply copied, paste with Ctrl+V: ") + text, ToolTipIcon.Info);
-                    return;
-                }
-                string wt = WindowTitle(claudeWnd);
-                int dash = wt.LastIndexOf(" — ", StringComparison.Ordinal);
-                string open = (dash > 0 ? wt.Substring(0, dash) : wt).Trim();
-                bool same = want.Length > 0 && open.Length > 0 && (open == want || open.StartsWith(want) || (open.Length >= 12 && want.StartsWith(open)));
-                if (!same)
-                {
-                    // another conversation is open: never type into it
                     goBack();
-                    tray.ShowBalloonTip(4000, "Claude", L.T("Abre a conversa “", "Open the conversation “") + want + L.T("” para enviar. A resposta está copiada.", "” to send it. The reply is copied."), ToolTipIcon.Info);
+                    tray.ShowBalloonTip(3000, "Claude", L.T("Resposta copiada, cola com Ctrl+V: ", "Reply copied, paste with Ctrl+V: ") + text, ToolTipIcon.Info);
                     return;
                 }
                 N.keybd_event(0x11, 0, 0, IntPtr.Zero); N.keybd_event(0x56, 0, 0, IntPtr.Zero);
                 N.keybd_event(0x56, 0, 2, IntPtr.Zero); N.keybd_event(0x11, 0, 2, IntPtr.Zero);
-                if (!Cfg.AutoSend)
+                if (!send)
                 {
                     tray.ShowBalloonTip(2500, "Claude", L.T("Colado. Carrega em Enter para enviar.", "Pasted. Press Enter to send."), ToolTipIcon.Info);
                     return;
@@ -2628,14 +2657,19 @@ namespace ClaudeNotifier
 
         static bool FocusClaude() { return FocusApp("claude"); }
 
-        static bool FocusApp(string processName)
+        static IntPtr FindAppWindow(string processName)
         {
-            IntPtr h = IntPtr.Zero;
             foreach (var p in Process.GetProcessesByName(processName))
             {
-                try { if (p.MainWindowHandle != IntPtr.Zero && N.IsWindowVisible(p.MainWindowHandle) && p.MainWindowTitle.Length > 0) { h = p.MainWindowHandle; break; } }
+                try { if (p.MainWindowHandle != IntPtr.Zero && N.IsWindowVisible(p.MainWindowHandle) && p.MainWindowTitle.Length > 0) return p.MainWindowHandle; }
                 catch { }
             }
+            return IntPtr.Zero;
+        }
+
+        static bool FocusApp(string processName)
+        {
+            IntPtr h = FindAppWindow(processName);
             if (h == IntPtr.Zero) return false;
             claudeWnd = h;
             lastFocusWasMin = N.IsIconic(h);
@@ -2902,6 +2936,68 @@ namespace ClaudeNotifier
             if (Has("Segoe UI Variable Text Semibold")) return Make("Segoe UI Variable Text Semibold", px, FontStyle.Regular);
             return Make("Segoe UI Semibold", px, FontStyle.Regular);
         }
+    }
+
+    // ================================================================ sending without bringing the window forward
+    // The Claude app exposes its message box ("Prompt") and its send button to Windows accessibility
+    // (UI Automation). Setting the text and pressing the button through it works while the window stays
+    // behind. Anything unexpected returns "fail" and the caller falls back to the visible way.
+    static class BackgroundSend
+    {
+        static readonly Regex SendName = new Regex(@"^(send|enviar|submit|send message|enviar mensagem)$", RegexOptions.IgnoreCase);
+
+        public static string Send(IntPtr hwnd, string text)
+        {
+            var root = System.Windows.Automation.AutomationElement.FromHandle(hwnd);
+            System.Windows.Automation.AutomationElement edit = null;
+            // Chromium builds its accessibility tree on the first request: ask again for a moment if needed
+            for (int i = 0; i < 6 && edit == null; i++)
+            {
+                edit = root.FindFirst(System.Windows.Automation.TreeScope.Descendants, new System.Windows.Automation.AndCondition(
+                    new System.Windows.Automation.PropertyCondition(System.Windows.Automation.AutomationElement.ControlTypeProperty, System.Windows.Automation.ControlType.Edit),
+                    new System.Windows.Automation.PropertyCondition(System.Windows.Automation.AutomationElement.NameProperty, "Prompt")));
+                if (edit == null) Thread.Sleep(250);
+            }
+            if (edit == null) return "fail";
+            object vpo;
+            if (!edit.TryGetCurrentPattern(System.Windows.Automation.ValuePattern.Pattern, out vpo)) return "fail";
+            var vp = (System.Windows.Automation.ValuePattern)vpo;
+            if (vp.Current.IsReadOnly) return "fail";
+            if (vp.Current.Value.Trim().Length > 0) return "draft";   // never overwrite what you were typing
+
+            vp.SetValue(text);
+            Thread.Sleep(200);
+            if (Norm(vp.Current.Value) != Norm(text)) { try { vp.SetValue(""); } catch { } return "fail"; }
+
+            System.Windows.Automation.AutomationElement btn = null;
+            for (int i = 0; i < 8 && btn == null; i++)
+            {
+                var all = root.FindAll(System.Windows.Automation.TreeScope.Descendants,
+                    new System.Windows.Automation.PropertyCondition(System.Windows.Automation.AutomationElement.ControlTypeProperty, System.Windows.Automation.ControlType.Button));
+                foreach (System.Windows.Automation.AutomationElement b in all)
+                {
+                    try { if (b.Current.IsEnabled && SendName.IsMatch(b.Current.Name.Trim())) { btn = b; break; } } catch { }
+                }
+                if (btn == null) Thread.Sleep(150);
+            }
+            object ipo;
+            if (btn == null || !btn.TryGetCurrentPattern(System.Windows.Automation.InvokePattern.Pattern, out ipo))
+            {
+                try { vp.SetValue(""); } catch { }
+                return "fail";
+            }
+            ((System.Windows.Automation.InvokePattern)ipo).Invoke();
+
+            // sent = the message box empties
+            for (int i = 0; i < 15; i++)
+            {
+                Thread.Sleep(100);
+                try { if (vp.Current.Value.Trim().Length == 0) return "sent"; } catch { return "sent"; }
+            }
+            return "stuck";   // the text stays in the box; do not risk sending it twice
+        }
+
+        static string Norm(string s) { return Regex.Replace(s ?? "", @"\s+", " ").Trim(); }
     }
 
     // ================================================================ settings window

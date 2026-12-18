@@ -25,13 +25,15 @@ function Build-Notifier {
     if ((Test-Path $dll) -and ((Get-Item $src).LastWriteTimeUtc -le (Get-Item $dll).LastWriteTimeUtc)) { return }
     $csc = Join-Path ([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()) 'csc.exe'
     $log = Join-Path $binDir 'build.log'
+    $wpf = Join-Path ([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()) 'WPF'
     & $csc -nologo -target:library -optimize -out:"$dll" `
-        -r:System.Windows.Forms.dll -r:System.Drawing.dll -r:System.Web.Extensions.dll "$src" *> $log
+        -r:System.Windows.Forms.dll -r:System.Drawing.dll -r:System.Web.Extensions.dll `
+        -r:"$wpf\UIAutomationClient.dll" -r:"$wpf\UIAutomationTypes.dll" -r:"$wpf\WindowsBase.dll" "$src" *> $log
     if ($LASTEXITCODE -ne 0) { throw "Compilation failed, see $log" }
 }
 
 function Import-Notifier {
-    Add-Type -AssemblyName System.Windows.Forms, System.Drawing, System.Web.Extensions
+    Add-Type -AssemblyName System.Windows.Forms, System.Drawing, System.Web.Extensions, UIAutomationClient, UIAutomationTypes, WindowsBase
     [void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes($dll))
 }
 
