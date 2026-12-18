@@ -1,0 +1,6 @@
+# build output and local state (they live in ~/.claude/notifier, but just in case)
+bin/
+*.dll
+*.log
+config.json
+snapshot.png

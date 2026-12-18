@@ -1,0 +1,104 @@
+# Claude Notifier
+
+A tiny, minimalist "island" for **Claude Code on Windows**. It sits at the top of the screen as a small
+ball and opens into a frosted-glass card when Claude needs you: to approve a command, answer a question,
+or see what it finished. You can answer from the card without switching windows.
+
+> Unofficial community project, not affiliated with or endorsed by Anthropic.
+> "Claude" and "Claude Code" are trademarks of Anthropic.
+
+<p>
+  <img src="docs/working.png" width="49%" alt="Working: current action, task and progress">
+  <img src="docs/permission.png" width="49%" alt="Permission request with Allow / Deny">
+  <img src="docs/done.png" width="49%" alt="Done: summary and suggested replies">
+  <img src="docs/reply.png" width="49%" alt="Quick reply field">
+</p>
+
+## Features
+
+| State | Hook | What the card shows |
+|---|---|---|
+| Working | `UserPromptSubmit`, `PreToolUse`, `PostToolUse` | what Claude is doing right now ("Editing CheckoutService.java"), the task, step *x* of *n* with a progress bar, elapsed time |
+| Permission | `PermissionRequest` | the tool and command, **Allow / Deny / In the app**, a countdown |
+| Needs you | `Notification`, `PreToolUse(AskUserQuestion, ExitPlanMode)` | the question and its options |
+| Done | `Stop` | Claude's summary, its closing question and suggested replies |
+| Error | `StopFailure` | short description, full details on demand |
+
+- **Allow / Deny are real decisions.** They are returned to Claude Code through the official
+  `PermissionRequest` hook. "In the app" (or no answer before the timeout) leaves the normal prompt in Claude.
+- **Replies from the card.** Suggested-reply buttons, and the ✎ field on *Done* / *Needs you* cards, type the
+  text into the conversation's message box in the Claude desktop app. It is **sent only when the window shows
+  that same conversation** (window title = conversation title); otherwise it is only copied and you are told
+  which conversation to open. Auto-send can be turned off in the menu.
+- **Several conversations.** The ball shows how many are active (red when another one needs you); flip
+  between them with ‹ › on the card.
+- **Do not disturb.** The ball hides while a full-screen app, game or presentation is in front.
+- Drag the ball anywhere; right-click it (or the tray icon) for settings; double-click the card to close it.
+- Frosted-glass card, "ink in water" state transitions, a breathing status dot, a short original chime
+  (default volume 18%, can be muted).
+- Portuguese and English (follows Windows, or set `Language`).
+
+## Install
+
+Requirements: Windows 10/11, Claude Code (desktop app or CLI). Nothing else: the notifier is a single C# file
+compiled on the fly by the .NET Framework compiler that ships with Windows.
+
+```powershell
+git clone <this repo> ClaudeNotifier
+cd ClaudeNotifier
+powershell -ExecutionPolicy Bypass -File .\ClaudeNotifier.ps1 -Install
+```
+
+`-Install` compiles the app, adds its hooks to `~/.claude/settings.json` (a backup is kept next to it), adds a
+desktop and Start-menu shortcut, starts it with Windows and launches it. **Conversations that were already open
+keep their old hooks: start a new one (or restart Claude) to see them in the notifier.**
+
+To remove it: right-click the ball → **Uninstall…** (removes the hooks, shortcuts and autostart).
+
+### Why PowerShell and not an .exe?
+
+Windows *Smart App Control* blocks unsigned executables. The launcher compiles `ClaudeNotifier.cs` with `csc`
+(signed by Microsoft) and loads the result in memory inside a hidden `powershell.exe`, so nothing unsigned is
+ever executed from disk. Expect about 120 MB of RAM and ~1–3% CPU while the card is animating, ~0% otherwise.
+
+## How it works
+
+Claude Code posts hook events over **HTTP hooks** to `127.0.0.1:47321` (loopback only, with a random token), so
+no process is started per event. The app keeps one state per `session_id`, so several conversations never mix.
+
+## Settings
+
+`~/.claude/notifier/config.json` (reloaded automatically when saved):
+
+| Key | Default | |
+|---|---|---|
+| `Language` | `auto` | `auto`, `pt`, `en` |
+| `Theme` | `dark` | `dark`, `light`, `auto` |
+| `Glass`, `GlassTint` | `true`, `66` | frosted glass and its opacity (0–100) |
+| `Logo` | `island` | `island` (the app's mark) or `spark` |
+| `AutoSend` | `true` | send replies when the right conversation is open |
+| `QuietFullscreen` | `true` | hide during full-screen apps |
+| `ShowIsland` | `true` | show the ball (the tray icon always stays) |
+| `SoundVolume` | `18` | 0 mutes |
+| `PermissionTimeoutSec` | `45` | then the request goes to the normal prompt |
+| `DoneCollapseSec`, `ErrorCollapseSec` | `8`, `20` | auto-close delays |
+| `Width`, `TopOffset`, `OffX`, `OffY` | | size and position |
+| `HideFromCapture` | `true` | needed by the glass effect; turn off to screen-record the card |
+
+## Limitations
+
+- Windows only.
+- Replies are typed into the Claude **desktop app**; for the CLI in a terminal they are copied to the clipboard.
+- Hooks cannot inject a free-text reply into a finished turn, so replies go through the app's message box.
+- The card is excluded from screenshots/recordings while the glass effect is on (`HideFromCapture`).
+
+## Português
+
+Uma "ilha" minimalista para o Claude Code no Windows: uma bola no topo do ecrã que se abre num cartão de vidro
+quando o Claude precisa de ti (autorizar, responder, ver o que terminou). Instala com
+`powershell -ExecutionPolicy Bypass -File .\ClaudeNotifier.ps1 -Install`; remove com **Desinstalar…** no menu.
+A interface segue o idioma do Windows (ou `"Language": "pt"`).
+
+## License
+
+MIT, see [LICENSE](LICENSE).
