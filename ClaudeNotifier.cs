@@ -1816,7 +1816,7 @@ namespace ClaudeNotifier
             {
                 dnd = nd;
                 if (dnd && expanded && !Cfg.Pinned) Collapse();
-                if (!dnd) { lastNotifyKey = null; ModelChanged(); }
+                if (!dnd) ModelChanged();   // opens only for something that arrived during full screen, not again for what you saw
                 Kick();
             }
 
