@@ -1,8 +1,8 @@
 <#
-  Claude Notifier launcher.
-    ClaudeNotifier.ps1            start the notifier in the background (no-op if it is already running)
-    ClaudeNotifier.ps1 -Show      same, or open the card if it is already running (desktop shortcut)
-    ClaudeNotifier.ps1 -Install   build, add the Claude Code hooks to ~/.claude/settings.json and start
+  PopAI launcher.
+    PopAI.ps1            start the notifier in the background (no-op if it is already running)
+    PopAI.ps1 -Show      same, or open the card if it is already running (desktop shortcut)
+    PopAI.ps1 -Install   build, add the Claude Code hooks to ~/.claude/settings.json and start
   The C# source is compiled with the .NET Framework compiler (csc) into a DLL that is
   loaded from memory; no Python or extra runtime needed.
 #>
@@ -11,12 +11,12 @@ $ErrorActionPreference = 'Stop'
 $base = $PSScriptRoot
 $dataDir = Join-Path $env:USERPROFILE '.claude\notifier'
 $binDir = Join-Path $dataDir 'bin'
-$dll = Join-Path $binDir 'ClaudeNotifier.dll'
-$src = Join-Path $base 'ClaudeNotifier.cs'
+$dll = Join-Path $binDir 'PopAI.dll'
+$src = Join-Path $base 'PopAI.cs'
 
 function Test-Running {
     $m = $null
-    if ([System.Threading.Mutex]::TryOpenExisting('Local\ClaudeNotifierGui', [ref]$m)) { $m.Dispose(); return $true }
+    if ([System.Threading.Mutex]::TryOpenExisting('Local\PopAIGui', [ref]$m)) { $m.Dispose(); return $true }
     return $false
 }
 
@@ -50,7 +50,7 @@ if ($Build) { Build-Notifier; Write-Output "Built $dll"; exit 0 }
 if ($Install) {
     Build-Notifier
     Import-Notifier
-    $settings = [ClaudeNotifier.Installer]::Install($base)
+    $settings = [PopAI.Installer]::Install($base)
     Write-Output "Hooks written to $settings"
     if (-not (Test-Running)) { Start-Detached }
     exit 0
@@ -71,4 +71,4 @@ if (-not $Detached) { Start-Detached; exit 0 }
 
 Build-Notifier
 Import-Notifier
-[ClaudeNotifier.Program]::Run($base)
+[PopAI.Program]::Run($base)

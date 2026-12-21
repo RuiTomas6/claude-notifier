@@ -1,5 +1,5 @@
-// Claude Notifier - minimal "island" notifier for Claude Code (Windows).
-// Hosted by ClaudeNotifier.ps1 (compiled with the .NET Framework csc, loaded in memory).
+// PopAI - minimal "island" notifier for Claude Code, Codex and Antigravity (Windows).
+// Hosted by PopAI.ps1 (compiled with the .NET Framework csc, loaded in memory).
 // Claude Code talks to it through official HTTP hooks on 127.0.0.1.
 using System;
 using System.Collections;
@@ -22,7 +22,7 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-namespace ClaudeNotifier
+namespace PopAI
 {
     // ================================================================ config
     public class Config
@@ -701,8 +701,8 @@ namespace ClaudeNotifier
             if (path == "/debug/snapshot")
             {
                 string f = Path.Combine(Config.Dir, "snapshot.png");
-                bool plain = query.Contains("plain=1");
-                try { ui.Invoke((MethodInvoker)delegate { ui.SaveSnapshot(f, plain); }); } catch (Exception ex) { U.Log("snap: " + ex.Message); }
+                bool plain = query.Contains("plain=1"), clear = query.Contains("transparent=1");
+                try { ui.Invoke((MethodInvoker)delegate { ui.SaveSnapshot(f, plain, clear); }); } catch (Exception ex) { U.Log("snap: " + ex.Message); }
                 return "{}";
             }
             if (!path.StartsWith("/hook/")) return "{}";
@@ -1087,7 +1087,7 @@ namespace ClaudeNotifier
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
             TopMost = true;
-            Text = "Claude Notifier";
+            Text = "PopAI";
             curW = curH = toW = toH = MINI; curR = toR = MINI / 2;
 
             menu = new ContextMenuStrip();
@@ -1252,9 +1252,9 @@ namespace ClaudeNotifier
 
         void Uninstall()
         {
-            var r = MessageBox.Show(L.T("Remover o Claude Notifier?\n\n• tira os hooks do ~/.claude/settings.json\n• tira o arranque com o Windows e os atalhos (ambiente de trabalho e menu Iniciar)\n• fecha a app\n\nOs ficheiros em " + Program.BaseDir + " ficam, podes apagá-los depois.",
-                "Remove Claude Notifier?\n\n• removes its hooks from ~/.claude/settings.json\n• removes start-with-Windows and the shortcuts (desktop and Start menu)\n• closes the app\n\nThe files in " + Program.BaseDir + " stay; you can delete them afterwards."),
-                "Claude Notifier", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+            var r = MessageBox.Show(L.T("Remover o PopAI?\n\n• tira os hooks do ~/.claude/settings.json\n• tira o arranque com o Windows e os atalhos (ambiente de trabalho e menu Iniciar)\n• fecha a app\n\nOs ficheiros em " + Program.BaseDir + " ficam, podes apagá-los depois.",
+                "Remove PopAI?\n\n• removes its hooks from ~/.claude/settings.json\n• removes start-with-Windows and the shortcuts (desktop and Start menu)\n• closes the app\n\nThe files in " + Program.BaseDir + " stay; you can delete them afterwards."),
+                "PopAI", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
             if (r != DialogResult.Yes) return;
             try { Installer.Uninstall(); } catch (Exception ex) { U.Log("uninstall: " + ex.Message); }
             Quit();
@@ -2157,16 +2157,17 @@ namespace ClaudeNotifier
         }
 
         // Debug helper: what is on screen (card over the real background) as a PNG.
-        public void SaveSnapshot(string file) { SaveSnapshot(file, false); }
+        public void SaveSnapshot(string file) { SaveSnapshot(file, false, false); }
 
-        public void SaveSnapshot(string file, bool plain)
+        public void SaveSnapshot(string file, bool plain, bool clear)
         {
             if (surf == null) return;
             using (var bmp = new Bitmap(lastWW, lastWH, PixelFormat.Format32bppArgb))
             {
                 using (var g = Graphics.FromImage(bmp))
                 {
-                    if (plain)
+                    if (clear) { }   // keep the transparency (for compositing demo images)
+                    else if (plain)
                         using (var lb = new LinearGradientBrush(new Rectangle(0, 0, lastWW, lastWH), Color.FromArgb(52, 58, 76), Color.FromArgb(24, 26, 34), 60f))
                             g.FillRectangle(lb, 0, 0, lastWW, lastWH);
                     else g.CopyFromScreen(lastDst.X, lastDst.Y, 0, 0, new Size(lastWW, lastWH));
@@ -2825,10 +2826,18 @@ namespace ClaudeNotifier
 
     static class Startup
     {
-        static string LinkPath { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup), "Claude Notifier.lnk"); } }
-        public static string StartMenuLink { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Claude Notifier.lnk"); } }
-        public static string DesktopLink { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Claude Notifier.lnk"); } }
-        public static string IconPath { get { return Path.Combine(Config.Dir, "ClaudeNotifier.ico"); } }
+        static string LinkPath { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup), "PopAI.lnk"); } }
+        public static string StartMenuLink { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "PopAI.lnk"); } }
+        public static string DesktopLink { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "PopAI.lnk"); } }
+        public static string IconPath { get { return Path.Combine(Config.Dir, "PopAI.ico"); } }
+
+        // shortcuts from before the rename
+        public static void RemoveOldLinks()
+        {
+            foreach (var f in new[] { Environment.SpecialFolder.Startup, Environment.SpecialFolder.Programs, Environment.SpecialFolder.DesktopDirectory })
+                foreach (var n in new[] { "Claude Notifier.lnk", "Code Notifitek.lnk", "PopA.lnk" })
+                    try { string l = Path.Combine(Environment.GetFolderPath(f), n); if (File.Exists(l)) File.Delete(l); } catch { }
+        }
 
         public static void Apply(bool on)
         {
@@ -2842,7 +2851,7 @@ namespace ClaudeNotifier
             {
                 WriteIcon(IconPath);
                 string LinkPath = linkPath;
-                string ps1 = Path.Combine(Program.BaseDir, "ClaudeNotifier.ps1");
+                string ps1 = Path.Combine(Program.BaseDir, "PopAI.ps1");
                 string ps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe");
                 Type t = Type.GetTypeFromProgID("WScript.Shell");
                 object sh = Activator.CreateInstance(t);
@@ -2852,7 +2861,7 @@ namespace ClaudeNotifier
                 lt.InvokeMember("Arguments", BindingFlags.SetProperty, null, lnk, new object[] { "--headless \"" + ps + "\" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + ps1 + "\" " + mode });
                 lt.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, lnk, new object[] { Program.BaseDir });
                 lt.InvokeMember("WindowStyle", BindingFlags.SetProperty, null, lnk, new object[] { 7 });
-                lt.InvokeMember("Description", BindingFlags.SetProperty, null, lnk, new object[] { "Claude Notifier" });
+                lt.InvokeMember("Description", BindingFlags.SetProperty, null, lnk, new object[] { "PopAI" });
                 lt.InvokeMember("IconLocation", BindingFlags.SetProperty, null, lnk, new object[] { IconPath + ",0" });
                 lt.InvokeMember("Save", BindingFlags.InvokeMethod, null, lnk, null);
             }
@@ -3020,7 +3029,7 @@ namespace ClaudeNotifier
         {
             isl = island;
             using (var g = Graphics.FromHwnd(IntPtr.Zero)) S = g.DpiX / 96f;
-            Text = L.T("Definições", "Settings") + " — Claude Notifier";
+            Text = L.T("Definições", "Settings") + " — PopAI";
             FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false; MinimizeBox = true;
             StartPosition = FormStartPosition.CenterScreen; ShowInTaskbar = true;
             BackColor = Bg; ForeColor = Fg;
@@ -3081,7 +3090,7 @@ namespace ClaudeNotifier
             Choice(L.T("Símbolo do Claude", "Claude symbol"), new[] { L.T("Pílula", "Pill"), L.T("Estrela", "Spark") }, new object[] { "island", "spark" },
                 C.Logo, delegate (object o) { C.Logo = (string)o; isl.ConfigChanged(); });
             Choice(L.T("Idioma", "Language"), new[] { L.T("Automático", "Automatic"), "Português", "English" }, new object[] { "auto", "pt", "en" },
-                C.Language, delegate (object o) { C.Language = (string)o; isl.ConfigChanged(); Text = L.T("Definições", "Settings") + " — Claude Notifier"; BeginInvoke((Action)Build); });
+                C.Language, delegate (object o) { C.Language = (string)o; isl.ConfigChanged(); Text = L.T("Definições", "Settings") + " — PopAI"; BeginInvoke((Action)Build); });
 
             Section(L.T("GERAL", "GENERAL"));
             Toggle(L.T("Iniciar com o Windows", "Start with Windows"), null, C.StartWithWindows, delegate (bool v) { C.StartWithWindows = v; isl.ConfigChanged(); }, false);
@@ -3114,7 +3123,7 @@ namespace ClaudeNotifier
         {
             isl.ConfigChanged();
             try { Installer.ApplyAgents(C); }
-            catch (Exception ex) { MessageBox.Show(this, ex.Message, "Claude Notifier", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+            catch (Exception ex) { MessageBox.Show(this, ex.Message, "PopAI", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
             UpdateUsing();
             BeginInvoke((Action)Build);   // agent notes depend on what is on
         }
@@ -3378,6 +3387,7 @@ namespace ClaudeNotifier
             Startup.Apply(cfg.StartWithWindows);
             Startup.Make(Startup.DesktopLink, "-Show");
             Startup.Make(Startup.StartMenuLink, "-Show");   // findable by typing the name in Windows search
+            Startup.RemoveOldLinks();
             return SettingsPath;
         }
 
@@ -3433,7 +3443,7 @@ namespace ClaudeNotifier
         {
             string bd = Program.BaseDir.Replace('\\', '/');
             string ps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe").Replace('\\', '/');
-            return "\"" + ps + "\" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + bd + "/ClaudeNotifier.ps1\"";
+            return "\"" + ps + "\" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + bd + "/PopAI.ps1\"";
         }
 
         // ---------------------------------------------------------------- Antigravity: ~/.gemini/config/hooks.json
@@ -3443,7 +3453,8 @@ namespace ClaudeNotifier
         {
             get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), @".gemini\config\hooks.json"); }
         }
-        const string AgKey = "claude-notifier";
+        const string AgKey = "popai";
+        static readonly string[] OldAgKeys = { "claude-notifier", "code-notifitek", "popa" };
 
         public static void SetAntigravity(bool on, Config cfg)
         {
@@ -3459,7 +3470,7 @@ namespace ClaudeNotifier
                 if (root == null) root = new Dictionary<string, object>();
             }
             else if (!on) return;
-            root.Remove(AgKey);
+            root.Remove(AgKey); foreach (var k in OldAgKeys) root.Remove(k);
             if (on)
             {
                 var def = new Dictionary<string, object>();
@@ -3560,7 +3571,7 @@ namespace ClaudeNotifier
         {
             string ps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe");
             if (ps.IndexOf(' ') >= 0) ps = "powershell.exe";
-            return ps.Replace('\\', '/') + " -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File " + Q(Path.Combine(Program.BaseDir, "ClaudeNotifier.ps1").Replace('\\', '/'));
+            return ps.Replace('\\', '/') + " -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File " + Q(Path.Combine(Program.BaseDir, "PopAI.ps1").Replace('\\', '/'));
         }
 
         // cmd.exe /c drops the first and last quote when a command starts with one, so these never start with a quote
@@ -3578,7 +3589,7 @@ namespace ClaudeNotifier
             string ps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe");
             if (ps.IndexOf(' ') >= 0) ps = "powershell.exe";
             // prints {} so Antigravity reads a valid (empty) answer
-            return ps + " -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File " + Q(Path.Combine(Program.BaseDir, "ClaudeNotifier.ps1")) + " & echo {}";
+            return ps + " -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File " + Q(Path.Combine(Program.BaseDir, "PopAI.ps1")) + " & echo {}";
         }
 
         static void RemoveOurs(Dictionary<string, object> hooks, Config cfg)
@@ -3597,7 +3608,7 @@ namespace ClaudeNotifier
                     {
                         var h = hs[j] as Dictionary<string, object>;
                         string t = (U.Str(h, "command") + " " + U.Str(h, "url")).ToLowerInvariant();
-                        if (t.Contains("notifier") || t.Contains(marker)) hs.RemoveAt(j);
+                        if (t.Contains("notifier") || t.Contains("notifitek") || t.Contains("popa") || t.Contains(marker)) hs.RemoveAt(j);
                     }
                     if (hs.Count == 0) groups.RemoveAt(i);
                 }
@@ -3615,6 +3626,7 @@ namespace ClaudeNotifier
             try { SetCodex(false, cfg); } catch (Exception ex) { U.Log("uninstall codex: " + ex.Message); }
             Startup.Apply(false);
             try { if (File.Exists(Startup.DesktopLink)) File.Delete(Startup.DesktopLink); } catch { }
+            Startup.RemoveOldLinks();
             try { if (File.Exists(Startup.StartMenuLink)) File.Delete(Startup.StartMenuLink); } catch { }
         }
 
@@ -3641,7 +3653,7 @@ namespace ClaudeNotifier
     // ================================================================ entry
     public static class Program
     {
-        public const string MutexName = "Local\\ClaudeNotifierGui";
+        public const string MutexName = "Local\\PopAIGui";
         public static string BaseDir = "";
         static Mutex mutex;
 

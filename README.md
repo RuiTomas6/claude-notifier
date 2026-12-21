@@ -1,11 +1,14 @@
-# Claude Notifier
+# PopAI
 
-A tiny, minimalist "island" for **Claude Code on Windows**. It sits at the top of the screen as a small
-ball and opens into a frosted-glass card when Claude needs you: to approve a command, answer a question,
-or see what it finished. You can answer from the card without switching windows.
+**A Dynamic-Island-style notifier for AI coding agents on Windows: Claude Code, OpenAI Codex and Google Antigravity.**
 
-> Unofficial community project, not affiliated with or endorsed by Anthropic.
-> "Claude" and "Claude Code" are trademarks of Anthropic.
+A small ball at the top of the screen that opens into a card when your agent needs you: approve a command with
+a real **Allow / Deny**, answer its question, or see what it finished, without switching windows.
+
+<p align="center"><img src="docs/demo.gif" width="640" alt="PopAI: working, permission request, done, Codex and Antigravity"></p>
+
+> Unofficial community project, not affiliated with or endorsed by Anthropic, OpenAI or Google.
+> "Claude", "Codex" and "Antigravity" are trademarks of their owners and are used only to say what PopAI works with.
 
 <p>
   <img src="docs/working.png" width="49%" alt="Working: current action, task and progress">
@@ -47,31 +50,33 @@ or see what it finished. You can answer from the card without switching windows.
 
 ## Install
 
-Requirements: Windows 10/11, Claude Code (desktop app or CLI). Nothing else: the notifier is a single C# file
-compiled on the fly by the .NET Framework compiler that ships with Windows.
+Requirements: Windows 10/11 and at least one of Claude Code, Codex or Antigravity. Nothing else: PopAI is a
+single C# file compiled on the fly by the .NET Framework compiler that ships with Windows.
 
 ```powershell
-git clone <this repo> ClaudeNotifier
-cd ClaudeNotifier
-powershell -ExecutionPolicy Bypass -File .\ClaudeNotifier.ps1 -Install
+git clone https://github.com/RuiTomas6/PopAI.git
+cd PopAI
+powershell -ExecutionPolicy Bypass -File .\PopAI.ps1 -Install
 ```
 
-`-Install` compiles the app, adds its hooks to `~/.claude/settings.json` (a backup is kept next to it), adds a
+On the first install a settings window opens with the agents found on your PC already ticked.
+`-Install` compiles the app, adds its hooks (Claude Code: `~/.claude/settings.json`, Codex: `~/.codex/hooks.json`,
+Antigravity: `~/.gemini/config/hooks.json`; a backup of each is kept next to it), adds a
 desktop and Start-menu shortcut, starts it with Windows and launches it. **Conversations that were already open
-keep their old hooks: start a new one (or restart Claude) to see them in the notifier.**
+keep their old hooks: start a new one (or restart Claude) to see them in PopAI.**
 
 To remove it: right-click the ball → **Uninstall…** (removes the hooks, shortcuts and autostart).
 
 ### Why PowerShell and not an .exe?
 
-Windows *Smart App Control* blocks unsigned executables. The launcher compiles `ClaudeNotifier.cs` with `csc`
+Windows *Smart App Control* blocks unsigned executables. The launcher compiles `PopAI.cs` with `csc`
 (signed by Microsoft) and loads the result in memory inside a hidden `powershell.exe`, so nothing unsigned is
 ever executed from disk. Expect about 120 MB of RAM and ~1–3% CPU while the card is animating, ~0% otherwise.
 
 ## How it works
 
 Claude Code posts hook events over **HTTP hooks** to `127.0.0.1:47321` (loopback only, with a random token), so
-no process is started per event. The app keeps one state per `session_id`, so several conversations never mix.
+no process is started per event; Codex and Antigravity hooks forward their events there with `curl`. The app keeps one state per `session_id`, so several conversations never mix.
 
 ## Settings
 
@@ -95,17 +100,17 @@ no process is started per event. The app keeps one state per `session_id`, so se
 ## Limitations
 
 - Windows only.
-- Antigravity and Codex: replies are copied to the clipboard and the app is brought to the front (there is no safe way to
-  know which of its conversations is open).
+- Antigravity and Codex: replies are copied to the clipboard (there is no safe way to know which of their
+  conversations is open).
 - Replies are typed into the Claude **desktop app**; for the CLI in a terminal they are copied to the clipboard.
 - Hooks cannot inject a free-text reply into a finished turn, so replies go through the app's message box.
 - The card is excluded from screenshots/recordings while the glass effect is on (`HideFromCapture`).
 
 ## Português
 
-Uma "ilha" minimalista para o Claude Code no Windows: uma bola no topo do ecrã que se abre num cartão de vidro
-quando o Claude precisa de ti (autorizar, responder, ver o que terminou). Instala com
-`powershell -ExecutionPolicy Bypass -File .\ClaudeNotifier.ps1 -Install`; remove com **Desinstalar…** no menu.
+Uma "ilha" minimalista para agentes de IA no Windows (Claude Code, Codex e Antigravity): uma bola no topo do ecrã
+que se abre num cartão quando o agente precisa de ti (autorizar, responder, ver o que terminou). Instala com
+`powershell -ExecutionPolicy Bypass -File .\PopAI.ps1 -Install`; remove com **Desinstalar…** no menu.
 A interface segue o idioma do Windows (ou `"Language": "pt"`).
 
 ## License
