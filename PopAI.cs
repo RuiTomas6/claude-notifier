@@ -2358,7 +2358,7 @@ namespace PopAI
                 {
                     var sfr = new StringFormat(sfLine); sfr.Alignment = StringAlignment.Far;
                     g.DrawString("↵", fBody, hb, new RectangleF(v.InputR.X, v.InputR.Y, v.InputR.Width - P(12), v.InputR.Height), sfr);
-                    g.DrawString(L.T("Escreve ao Claude…", "Message Claude…"), fBody, hb, new RectangleF(v.InputR.X + P(14), v.InputR.Y, v.InputR.Width - P(40), v.InputR.Height), sfLine);
+                    g.DrawString(ReplyHint(v.Agent), fBody, hb, new RectangleF(v.InputR.X + P(14), v.InputR.Y, v.InputR.Width - P(40), v.InputR.Height), sfLine);
                 }
             }
 
@@ -2630,7 +2630,7 @@ namespace PopAI
             }
             if (replyBox == null)
             {
-                replyBox = new ReplyBox(fBody, FieldC, Fg, L.T("Escreve ao Claude…", "Message Claude…"));
+                replyBox = new ReplyBox(fBody, FieldC, Fg, ReplyHint(view.Agent));
                 replyBox.Submit += delegate (string text)
                 {
                     var target = replySid != null && sessions.ContainsKey(replySid) ? sessions[replySid] : FocusSession();
@@ -2640,6 +2640,7 @@ namespace PopAI
                 };
                 replyBox.Cancel += delegate { CloseReply(); if (view != null) { view = BuildView(FocusSession()); Retarget(); Kick(); } };
             }
+            replyBox.SetCue(ReplyHint(view.Agent));
             var r = view.InputR;
             int x = lastDst.X + (int)(lastOx + r.X + P(14)), w = (int)(r.Width - P(14) - P(30));
             int h = replyBox.PreferredBoxHeight;
@@ -2653,6 +2654,8 @@ namespace PopAI
                 replyBox.FocusBox();
             }
         }
+
+        static string ReplyHint(string agent) { string n = Agents.Name(agent); return L.T("Escreve ao " + n + "…", "Message " + n + "…"); }
 
         static IntPtr claudeWnd;
 
@@ -2813,7 +2816,16 @@ namespace PopAI
                 }
                 else if (e.KeyCode == Keys.Escape) { e.SuppressKeyPress = true; tb.Text = ""; if (Cancel != null) Cancel(); }
             };
-            HandleCreated += delegate { N.SendMessage(tb.Handle, 0x1501, (IntPtr)1, cue); };   // EM_SETCUEBANNER (placeholder)
+            this.cue = cue;
+            HandleCreated += delegate { N.SendMessage(tb.Handle, 0x1501, (IntPtr)1, this.cue); };   // EM_SETCUEBANNER (placeholder)
+        }
+
+        string cue;
+        public void SetCue(string c)
+        {
+            if (c == cue) return;
+            cue = c;
+            if (tb.IsHandleCreated) N.SendMessage(tb.Handle, 0x1501, (IntPtr)1, cue);
         }
 
         protected override bool ShowWithoutActivation { get { return false; } }
